@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "italy-legislation-mcp-server",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "repository": {

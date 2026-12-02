@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:26:38
+Generated on: 2026-12-02 11:48:23
 
 ```text
 italy-legislation-mcp-server/
@@ -25,6 +25,7 @@ italy-legislation-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md

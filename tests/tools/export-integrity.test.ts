@@ -8,7 +8,11 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getActTool } from '@/mcp-server/tools/definitions/get-act.tool.js';
 import { listVersionsTool } from '@/mcp-server/tools/definitions/list-versions.tool.js';
-import { cacheCurrentExport } from '@/services/normattiva/current-export-cache.js';
+import {
+  cacheCurrentExport,
+  getValidatedExport,
+} from '@/services/normattiva/current-export-cache.js';
+import { reclaimableExportJob } from '@/services/normattiva/export-admission.js';
 import { readExportArchive } from '@/services/normattiva/export-archive.js';
 import { getCachedCurrentAct, observeChange } from '@/services/normattiva/export-service.js';
 import { exportZip } from './export-fixture.js';
@@ -70,6 +74,19 @@ function error(result: Result, code: number, reason: string, recovery: string) {
     error: { code, data: { reason, recovery: { hint: expect.stringContaining(recovery) } } },
   });
   expect(text(result)).toContain(recovery);
+}
+
+function pendingToken(result: Result): string {
+  expect(result.isError).not.toBe(true);
+  const payload = result.structuredContent;
+  expect(JSON.parse(text(result))).toEqual(payload);
+  expect(payload).toMatchObject({ status: 'pending' });
+  const token =
+    payload && typeof payload === 'object' && 'job_token' in payload
+      ? payload.job_token
+      : undefined;
+  if (typeof token !== 'string') throw new Error('Expected pending export token');
+  return token;
 }
 
 function queueStart() {
@@ -171,4 +188,84 @@ it('accepts an unamended V expression dated to the original publication', async 
     job_token: expect.any(String),
   });
   expect(restart.structuredContent).not.toMatchObject({ job_token: token });
+});
+
+it('reclaims a pending idle record under capacity pressure and leaves active operations alone', () => {
+  const active = { active: true, validating: 0, state: { phase: 'ready' } };
+  const validating = { active: false, validating: 1, state: { phase: 'ready' } };
+  const oldestIdle = { active: false, validating: 0, state: { phase: 'poll' } };
+  const newestIdle = { active: false, validating: 0, state: { phase: 'download' } };
+  expect(reclaimableExportJob([active, validating, oldestIdle, newestIdle])).toBe(oldestIdle);
+  expect(reclaimableExportJob([active, validating])).toBeUndefined();
+});
+
+it('keeps anonymous continuations bearer-only and coalesces authenticated calls by tenant', async () => {
+  const start = { act, wait_seconds: 0 };
+  const anonymous = { tenantId: 'default' };
+  queueStart();
+  const first = pendingToken(
+    await advance(runToolContract(getActTool, start, { context: anonymous })),
+  );
+  queueStart();
+  const second = pendingToken(
+    await advance(runToolContract(listVersionsTool, start, { context: anonymous })),
+  );
+  expect(second).not.toBe(first);
+  expect(
+    pendingToken(
+      await runToolContract(
+        listVersionsTool,
+        { job_token: first, wait_seconds: 0 },
+        { context: anonymous },
+      ),
+    ),
+  ).toBe(first);
+
+  const auth = { clientId: 'app', sub: 'reader', scopes: [], tenantId: 'tenant-a' };
+  const tenant = { tenantId: 'tenant-a', auth };
+  queueStart();
+  const original = pendingToken(
+    await advance(runToolContract(getActTool, start, { context: tenant })),
+  );
+  queueStart();
+  responses.splice(-2);
+  expect(
+    pendingToken(await advance(runToolContract(listVersionsTool, start, { context: tenant }))),
+  ).toBe(original);
+  const wrong = await runToolContract(
+    getActTool,
+    { job_token: original, wait_seconds: 0 },
+    {
+      context: { tenantId: 'tenant-a', auth: { ...auth, tenantId: 'tenant-b' } },
+    },
+  );
+  error(wrong, JsonRpcErrorCode.NotFound, 'expired_export_job', 'Restart italylaw_get_act');
+});
+
+it('lets a live cache waiter revalidate after the request owning the first check is canceled', async () => {
+  const archive = await advance(
+    readExportArchive(exportZip(), act, today, new AbortController().signal),
+  );
+  cacheCurrentExport(act, archive, Date.now() - 600_001);
+  const started = Promise.withResolvers<void>();
+  fetch.mockImplementationOnce(async (_url, init) => {
+    const signal = init?.signal;
+    if (!signal) throw new Error('Expected upstream cancellation signal');
+    started.resolve();
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const leader = new AbortController();
+  const first = getValidatedExport(act, today, leader.signal);
+  const rejected = expect(first).rejects.toMatchObject({ name: 'AbortError' });
+  await advance(started.promise);
+  const waiting = getValidatedExport(act, today, new AbortController().signal);
+  responses.push(Response.json({ listaAtti: [], numeroAttiTrovati: 0 }));
+  leader.abort();
+  await rejected;
+  expect(await advance(waiting)).toMatchObject({
+    document: { identity: act },
+    extracted_on: today,
+  });
 });

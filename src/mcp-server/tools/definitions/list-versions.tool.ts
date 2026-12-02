@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { isoDateSchema } from '../../../domain/contracts.js';
 import { getExport } from '../../../services/normattiva/export-service.js';
-import { exportInputFields, exportOutputFields } from '../export-schemas.js';
+import { exportInputFields, exportOutputFields, exportOwner } from '../export-schemas.js';
 
 const version = z
   .strictObject({
@@ -163,7 +163,7 @@ export const listVersionsTool = tool('italylaw_list_versions', {
     const { from, to, limit, offset } = input;
     if (from && to && from > to)
       throw ctx.fail('invalid_selection', 'The from date must be on or before the to date.');
-    const result = await getExport({ ...input, tenant_id: ctx.tenantId ?? 'default' }, ctx.signal);
+    const result = await getExport({ ...input, owner: exportOwner(ctx.auth) }, ctx.signal);
     if (result.status !== 'ready') return result;
     const { act, archive, source } = result;
     const { document, extracted_on } = archive;

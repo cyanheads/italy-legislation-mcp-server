@@ -19,7 +19,9 @@ interface CacheRecord extends ExportArchive {
   validatedAt: number;
 }
 const records = new Map<string, CacheRecord>();
-const checking = new Map<string, Promise<CacheRecord | undefined>>();
+const leaderCanceled = Symbol('leader canceled');
+type CheckResult = CacheRecord | undefined | typeof leaderCanceled;
+const checking = new Map<string, Promise<CheckResult>>();
 let cachedBytes = 0;
 
 function remove(key: string): void {
@@ -120,10 +122,7 @@ async function checkChanges(
   return record;
 }
 
-function waitForCheck(
-  check: Promise<CacheRecord | undefined>,
-  signal: AbortSignal,
-): Promise<CacheRecord | undefined> {
+function waitForCheck(check: Promise<CheckResult>, signal: AbortSignal): Promise<CheckResult> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -147,34 +146,37 @@ export async function getValidatedExport(
   today: ISODate,
   signal: AbortSignal,
 ): Promise<ExportArchive | undefined> {
-  signal.throwIfAborted();
-  const fresh = readFreshExport(coordinates, today);
-  if (fresh) return fresh;
   const key = actCoordinatesKey(coordinates);
-  const record = records.get(key);
-  if (!record || record.extracted_on !== today) return undefined;
-  const existing = checking.get(key);
-  if (existing) {
-    return waitForCheck(existing, signal);
-  }
-  const check = checkChanges(key, record, signal).catch(
-    (error: unknown): CacheRecord | undefined => {
-      if (signal.aborted) return;
-      if (
-        error instanceof McpError &&
-        error.data?.retryable === true &&
-        error.data.reason !== 'upstream_rate_limited'
-      )
-        return;
-      throw error;
-    },
-  );
-  checking.set(key, check);
-  try {
+  while (true) {
+    signal.throwIfAborted();
+    const fresh = readFreshExport(coordinates, today);
+    if (fresh) return fresh;
+    const record = records.get(key);
+    if (!record || record.extracted_on !== today) return undefined;
+    const existing = checking.get(key);
+    if (existing) {
+      const joined = await waitForCheck(existing, signal);
+      signal.throwIfAborted();
+      if (joined !== leaderCanceled) return joined;
+      continue;
+    }
+    const check = checkChanges(key, record, signal)
+      .catch((error: unknown): CheckResult => {
+        if (signal.aborted) return leaderCanceled;
+        if (
+          error instanceof McpError &&
+          error.data?.retryable === true &&
+          error.data.reason !== 'upstream_rate_limited'
+        )
+          return;
+        throw error;
+      })
+      .finally(() => {
+        checking.delete(key);
+      });
+    checking.set(key, check);
     const result = await check;
     signal.throwIfAborted();
-    return result;
-  } finally {
-    checking.delete(key);
+    if (result !== leaderCanceled) return result;
   }
 }

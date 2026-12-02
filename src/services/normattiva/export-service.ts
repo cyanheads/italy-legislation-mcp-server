@@ -24,6 +24,7 @@ import {
 import { ACT_TYPES, actCoordinatesKey } from '../../domain/reference.js';
 import { cacheCurrentExport, getValidatedExport, readFreshExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
+import { reclaimableExportJob } from './export-admission.js';
 import { type ExportArchive, readExportArchive } from './export-archive.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import type { NormattivaExportFilters, NormattivaExportStatus } from './normattiva-dto.js';
@@ -38,7 +39,7 @@ const pollSeconds = 3;
 interface ExportInput {
   act?: ActRef | undefined;
   job_token?: string | undefined;
-  tenant_id: string;
+  owner?: string | undefined;
   wait_seconds: number;
 }
 
@@ -52,12 +53,13 @@ interface Job {
   act: VerifiedActIdentity;
   active: boolean;
   createdAt: number;
-  key: string;
+  key?: string;
   nextPollAt: number;
+  owner?: string;
   percent?: number;
   state: ProviderState;
-  tenant: string;
   token: string;
+  validating: number;
 }
 
 type ExportResult =
@@ -90,42 +92,42 @@ type ExportResult =
 const jobs = new Map<string, Job>();
 const byAct = new Map<string, Job>();
 
-function keyFor(tenant: string, act: ActCoordinates): string {
-  return JSON.stringify([tenant, actCoordinatesKey(act)]);
+function keyFor(owner: string | undefined, act: ActCoordinates): string | undefined {
+  return owner === undefined ? undefined : JSON.stringify([owner, actCoordinatesKey(act)]);
 }
 
 function remove(job: Job): void {
   jobs.delete(job.token);
-  if (byAct.get(job.key) === job) byAct.delete(job.key);
+  if (job.key !== undefined && byAct.get(job.key) === job) byAct.delete(job.key);
 }
 
 function sweep(): void {
   const now = Date.now();
   for (const job of jobs.values()) {
-    if (!job.active && now - job.createdAt >= jobTtlMs) remove(job);
+    if (!job.active && job.validating === 0 && now - job.createdAt >= jobTtlMs) remove(job);
   }
 }
 
-function makeJob(act: VerifiedActIdentity, tenant: string): Job | undefined {
+function makeJob(act: VerifiedActIdentity, owner: string | undefined): Job | undefined {
   if (jobs.size >= maxJobs) {
-    const terminal = [...jobs.values()].find(
-      ({ active, state }) => !active && (state.phase === 'ready' || state.phase === 'failed'),
-    );
-    if (!terminal) return undefined;
-    remove(terminal);
+    const reclaimable = reclaimableExportJob(jobs.values());
+    if (!reclaimable) return undefined;
+    remove(reclaimable);
   }
+  const key = keyFor(owner, act);
   const job: Job = {
     act,
-    key: keyFor(tenant, act),
-    tenant,
+    ...(key !== undefined && { key }),
+    ...(owner !== undefined && { owner }),
     token: randomUUID(),
     createdAt: Date.now(),
     active: false,
+    validating: 0,
     state: { phase: 'submit' },
     nextPollAt: 0,
   };
   jobs.set(job.token, job);
-  byAct.set(job.key, job);
+  if (key !== undefined) byAct.set(key, job);
   return job;
 }
 
@@ -344,7 +346,7 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
   let job: Job | undefined;
   if (input.job_token) {
     job = jobs.get(input.job_token);
-    if (!job || job.tenant !== input.tenant_id) throw expired();
+    if (!job || (job.owner !== undefined && job.owner !== input.owner)) throw expired();
     act = job.act;
     if (job.active) return busy(act, job);
   } else {
@@ -370,7 +372,14 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
     }
     act = found.act;
   }
-  const reusable = await getValidatedExport(act, today, signal);
+  if (job) job.validating++;
+  let reusable: ExportArchive | undefined;
+  try {
+    reusable = await getValidatedExport(act, today, signal);
+  } finally {
+    if (job) job.validating--;
+  }
+  if (job && jobs.get(job.token) !== job) throw expired();
   if (input.job_token && job?.state.phase === 'ready' && job.state.extractedOn === today) {
     if (reusable?.document.expression_date !== job.state.expressionDate) {
       remove(job);
@@ -379,17 +388,18 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
   }
   if (reusable) return ready(act, reusable);
 
-  const key = keyFor(input.tenant_id, act);
-  job = byAct.get(key) ?? job;
+  const owner = job ? job.owner : input.owner;
+  const key = keyFor(owner, act);
+  if (!job && key !== undefined) job = byAct.get(key);
   if (job?.state.phase === 'ready') {
     remove(job);
     job = undefined;
   }
-  job ??= makeJob(act, input.tenant_id);
+  job ??= makeJob(act, owner);
   if (!job) return busy(act);
   const first = await advance(job, input.wait_seconds, today, hardLimit, caller, deadline);
   if (first !== refreshRequired) return first;
-  const replacement = byAct.get(key) ?? makeJob(act, input.tenant_id);
+  const replacement = (key !== undefined ? byAct.get(key) : undefined) ?? makeJob(act, owner);
   if (!replacement) return busy(act);
   const refreshed = await advance(
     replacement,

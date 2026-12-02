@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { outlineLegalText, renderLegalText, selectPart } from '../../../domain/legal-text.js';
 import { getExport } from '../../../services/normattiva/export-service.js';
-import { exportInputFields, exportOutputFields } from '../export-schemas.js';
+import { exportInputFields, exportOutputFields, exportOwner } from '../export-schemas.js';
 
 const outlineNode = z
   .strictObject({
@@ -154,7 +154,7 @@ export const getActTool = tool('italylaw_get_act', {
     },
   ],
   async handler(input, ctx) {
-    const result = await getExport({ ...input, tenant_id: ctx.tenantId ?? 'default' }, ctx.signal);
+    const result = await getExport({ ...input, owner: exportOwner(ctx.auth) }, ctx.signal);
     if (result.status !== 'ready') return result;
     const { act, archive, source } = result;
     const { document, extracted_on } = archive;

@@ -4,12 +4,21 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import type { AuthContext } from '@cyanheads/mcp-ts-core/utils';
 import {
   actRefSchema,
   isoDateSchema,
   sourceSchema,
   verifiedActIdentitySchema,
 } from '../../domain/contracts.js';
+
+/** Derive a continuation owner only from validated authentication claims. */
+export function exportOwner(auth: AuthContext | undefined): string | undefined {
+  if (!auth) return undefined;
+  return auth.tenantId
+    ? JSON.stringify(['tenant', auth.tenantId])
+    : JSON.stringify(['principal', auth.clientId, auth.sub]);
+}
 
 /** Common flat selectors for start and continuation calls. */
 export const exportInputFields = {
@@ -24,7 +33,7 @@ export const exportInputFields = {
     .min(1)
     .optional()
     .describe(
-      'Resume a job from italylaw_get_act or italylaw_list_versions. Mutually exclusive with act. Tokens expire and are lost on server restart.',
+      'Resume a job from italylaw_get_act or italylaw_list_versions. Mutually exclusive with act. Tokens expire and are lost on server restart. Keep anonymous continuation tokens private.',
     ),
   wait_seconds: z
     .int()

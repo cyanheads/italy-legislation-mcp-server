@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 07:18:09
+Generated on: 2026-12-02 11:26:38
 
 ```text
 italy-legislation-mcp-server/
@@ -135,6 +135,9 @@ italy-legislation-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── italy-legislation-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── domain/
 │   │   ├── akn-lifecycle.ts
@@ -148,10 +151,6 @@ italy-legislation-mcp-server/
 │   │   ├── legal-text.ts
 │   │   └── reference.ts
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       ├── definitions/
 │   │       │   ├── get-act.tool.ts
@@ -183,20 +182,17 @@ italy-legislation-mcp-server/
 │   ├── domain/
 │   │   ├── citations.test.ts
 │   │   └── legal-documents.test.ts
-│   ├── fuzz/
-│   ├── integration/
-│   ├── prompts/
-│   ├── resources/
 │   ├── services/
 │   │   ├── normattiva/
 │   │   │   └── normattiva-client.test.ts
 │   │   └── pagination.test.ts
-│   ├── smoke/
 │   └── tools/
+│       ├── citation-identities.test.ts
 │       ├── export-fixture.ts
 │       ├── export-integrity.test.ts
 │       ├── italylaw-contract.test.ts
-│       └── legacy-celex.test.ts
+│       ├── legacy-celex.test.ts
+│       └── provision-recovery.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

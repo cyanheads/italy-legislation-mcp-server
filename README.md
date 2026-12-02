@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/italy-legislation-mcp-server</h1>
-  <p><b>Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
-  <div>7 Tools</div>
+  <p><b>Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
+  <div>7 Tools · 1 Skill</div>
   </p>
 </div>
 
@@ -23,99 +23,107 @@
 
 ## Overview
 
-Search Italian state acts in Normattiva, resolve citations to their Gazzetta Ufficiale publications, and read provisions as originally published or in force on a given date. Browse the current consolidated text, its lifecycle, and changes reported by Normattiva. Searches and source text are in Italian. Coverage is Italian state legislation.
+Italian state legislation from Normattiva, published by the Istituto Poligrafico e Zecca dello Stato. Search acts, resolve citations to their Gazzetta Ufficiale publication, read articles as originally published or in force on a given date, browse the current consolidated text and its lifecycle, and follow recent changes. Runs as a stdio process or a local Streamable HTTP server.
+
+The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) covers publication identity, version selection, and following amendments. MCP clients can read it at `skill://italy-legislation-guide/SKILL.md`.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `italylaw_search_acts` | Search by Italian words, act type, number, enactment, publication, or validity |
-| `italylaw_lookup_citation` | Resolve Italian citations, code aliases, URN:NIR, ELI, and Normattiva links |
-| `italylaw_get_provision` | Read an article, comma, or letter in a specified version |
-| `italylaw_get_act` | Browse the current act outline or read a selected part |
-| `italylaw_list_versions` | List dated act-level events, linked instruments, and parliamentary bills when supplied |
-| `italylaw_track_changes` | Find changes reported to consolidated acts and their modifier codes |
-| `italylaw_list_reference` | Look up act types, code abbreviations, identifiers, and collection metadata |
+| `italylaw_search_acts` | Search acts by Italian words, act type, number, enactment, publication or entry-into-force dates, and consolidation status |
+| `italylaw_lookup_citation` | Resolve Italian citations, code abbreviations, URN:NIR, ELI, and Normattiva links to Gazzetta Ufficiale publications |
+| `italylaw_get_provision` | Read articles, commi, and lettere as originally published or in force on a date |
+| `italylaw_get_act` | Read the current consolidated act as an outline or the full text of one part |
+| `italylaw_list_versions` | List an act's dated lifecycle events with their source instruments and parliamentary bills |
+| `italylaw_track_changes` | List changes to consolidated acts in a date window, with the modifying acts |
+| `italylaw_list_reference` | Look up act types, code abbreviations, identifier syntax, coverage, error codes, and bulk collections |
 
 ## Capability reference
 
 ### `italylaw_search_acts` <sub>tool</sub>
 
-Use `query` for Italian words in titles or text, or `title_words` for titles only. Filter by act type, enactment or publication dates, or `in_force_on`. The default page size is 25, with a ceiling of 500. Continue with `next_offset` and the same filters and sort. Results include GU publication coordinates and facets when provided. EU references in titles can carry CELEX identifiers, including legacy references such as `direttiva 95/46/CE` → `31995L0046`.
+- `query` matches all Italian search words and honors quoted phrases, including with `type` (e.g. `PLE` or `LEGGE`), `year`, or both. `title_words` searches titles only. It and filters such as `number`, enactment `month` / `day`, enactment or publication date ranges, `in_force_on`, and `status` use advanced search, where words can match individually and quotes do not enforce a phrase.
+- `in_force_on` includes acts that had entered into force by that day, including acts since repealed. `status` selects Normattiva’s consolidation class (`unamended`, `amended`, `repealed`). Use `italylaw_get_provision` with `as_of` for an article’s wording on a date.
+- Up to 500 acts per page (default 25), sorted `newest` or `oldest` by publication; continue with `next_offset`. A larger `limit` is served at 500 with a notice
+- Each act carries its GU coordinates (`codice_redazionale`, `data_gu`), `eli`, `urn` where established, and `eu_references` for EU directives and regulations named in the title, with a CELEX ID where one can be derived. For EU transposition research, verify the exact instrument in `eu_references` or the returned title.
+- To return all breakdowns, pass `"facets":["type","year","issuer"]`. Select individual categories as needed. Omitting the selector or passing `[]` omits `facets` from the response.
 
-```json
-{"title_words":"procedimento amministrativo","type":"LEGGE","year":1990,"number":241}
-```
+---
 
 ### `italylaw_lookup_citation` <sub>tool</sub>
 
-Pass citations in `citations`. A resolved entry can include an article address or date selector alongside the publication identity. Use exact GU coordinates to disambiguate candidates. When the call's deadline expires, retry the entries in `unprocessed`.
+- 1–25 `citations` per call: long and short Italian forms (`Legge 7 agosto 1990, n. 241`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR, ELI, and Normattiva URLs
+- Common forms include `cod. pen.`, `cod. proc. civ.` and `preleggi` (annex 1 of R.D. 262/1942). A two-digit year searches both centuries. Select a Gazzetta publication from the candidates when both match.
+- Each result is `found` (with `act`, a reusable `act_ref`, and any `provision` and `date_selection` the citation names), `ambiguous` (with `candidates`), or `not_found` with a typed `reason`
+- Citations the 50-second call budget didn't reach come back in `unprocessed` to resubmit
 
-```json
-{"citations":["Legge 7 agosto 1990, n. 241","https://www.normattiva.it/eli/id/1990/08/18/090G0294/ORIGINAL"]}
-```
+---
 
 ### `italylaw_get_provision` <sub>tool</sub>
 
-Pass exact GU coordinates or a citation and up to 10 article selectors per call. Select a date with `as_of` (a Rome calendar date), or send `original: true` for the text as published. An explicit date and original mode are mutually exclusive. The default is today in Rome. Use `outline: true` to get addressable comma labels. The `((…))` markers identify wording changed or inserted by amendment. Submit any selectors returned as remaining in a follow-up call.
+- `act` (GU coordinates, or a citation, URN:NIR, ELI, or Normattiva URL) plus up to 10 `provisions` per call, as text (`art. 3-bis, comma 1, lettera a`) or `{ article, suffix, annex, comma, letter }`; a citation that names an article can stand alone
+- `as_of` (a Rome calendar date) or `original: true`, defaulting to the text in force today in Rome; `outline: true` lists an article's addressable commi, and a whole article over 12,000 characters with several commi comes back as that outline
+- Each result is `found` (with `text_markdown`, `valid_from` / `valid_to`, `scheduled`, and `text_source`), `not_found` with a typed `reason`, `ambiguous`, `outline`, `upstream_refused`, or `unsupported_address`; selectors past the cap or the 50-second budget return in `unprocessed`
+- A `partial: true` outline can end before the article does. Use `italylaw_get_act` for the full current article or follow the official link for the original or dated version. Plain-text articles with no printed comma numbers can still be read as a whole.
 
-```json
-{"act":{"codice_redazionale":"090G0294","data_gu":"1990-08-18"},"provisions":["art. 1, comma 1"],"as_of":"2024-01-01"}
-```
+---
 
 ### `italylaw_get_act` <sub>tool</sub>
 
-Omit `part` for the current outline. Pass an exact outline path or an unambiguous section, article, preamble, or annex label for text. Use `outline: true` to browse the selected part. Start without polling by setting `wait_seconds: 0`.
+- `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. Omit `part` for the whole outline
+- Reads the current text only, from Normattiva's Akoma Ntoso export: `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
+- `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label), `not_found`, or `ambiguous`
 
-```json
-{"act":{"codice_redazionale":"090G0294","data_gu":"1990-08-18"},"wait_seconds":0}
-```
-
-For a pending export, wait the returned `retry_after_seconds`, then pass its `job_token` in place of `act`. Either export tool can resume the job. Tokens expire and are lost on restart. The default polling window is 45 seconds.
-
-```json
-{"job_token":"<job_token from the pending response>"}
-```
+---
 
 ### `italylaw_list_versions` <sub>tool</sub>
 
-Read dated lifecycle events from the current Akoma Ntoso export, newest first. These dates describe act-level events. Use the provision tool to see which wording was in force for an individual article. Filter with inclusive `from` and `to`, and pass `next_offset` as `offset` to continue. Pass either `act` or a pending `job_token`, using the same continuation flow as `italylaw_get_act`.
+- `act` or a pending `job_token` (shared with `italylaw_get_act`), with inclusive `from` / `to` event dates; `limit` (default 25) and `offset` page the events, newest first
+- Each version carries `valid_from`, `event_id`, and `sources[]`, the instruments behind the event with a URN where derivable; `bills[]` lists parliamentary bills and `coverage_from` the original GU publication date
+- The dates are act-level lifecycle events; for one article's wording on a date, use `italylaw_get_provision`
 
-```json
-{"act":{"codice_redazionale":"090G0294","data_gu":"1990-08-18"},"limit":5}
-```
+---
 
 ### `italylaw_track_changes` <sub>tool</sub>
 
-Supply both `from` and `to` (inclusive Rome dates) or omit both for the last seven calendar days. Results reflect changes the feed observed within the window. Modifier codes are preserved when a notice has no associated act or a lookup cannot finish. For historical lifecycle events, use `italylaw_list_versions`.
+- Inclusive `from` and `to` Rome dates, both or neither; omitted, today and the six days before. `limit` (default 25) and `offset` page the rows, newest change first
+- Each row is one act and change date (`last_modified`) with `modifiers[]`, each a Gazzetta code whose `resolution` is `resolved` (with the modifying `act`), `notice_code`, `unresolved`, or `temporarily_unavailable`
+- A single day that fills Normattiva's change feed fails as `change_window_overflow`; a window too large to read within the call deadline fails as `change_window_too_expensive`, so split it
 
-```json
-{"from":"2024-01-01","to":"2024-01-31","limit":5}
-```
+---
 
 ### `italylaw_list_reference` <sub>tool</sub>
 
-Choose `act_types`, `identifiers`, `codes`, `collections`, `coverage`, `errors`, or `all` (default). Collections list metadata about available bulk datasets and require a Normattiva request.
-
-```json
-{"topic":"act_types"}
-```
+- `topic`: `act_types` (with status classes), `identifiers`, `codes`, `collections`, `coverage`, `errors`, or `all` (default)
+- Offline except `collections`, which reads Normattiva's bulk collection list and caches it for 24 hours; when Normattiva is busy or unreachable, the other sections still return, with a notice
 
 ## Features
 
 Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
 
-- Normattiva access requires no API key.
-- Verified publication coordinates distinguish an act's identity from its enactment date and the validity of any article.
-- Results carry source attribution and continuation fields for pending jobs, partial calls, and paginated queries.
+Normattiva-specific:
+
+- Normattiva Open Data API, keyless; every request goes through one queue that sends one request at a time, at least 2.5 s apart, so concurrent calls wait their turn
+- Search words and returned text are Italian; `((…))` in legal text marks wording an amendment changed or inserted
+- Covers numbered Italian state acts, the Constitution and the codes included; regional law and case law are outside Normattiva
+- Calls that can outlast one request run under a 50-second deadline: batch tools return what they finished with the rest in `unprocessed`, and export reads return a `job_token` that either `italylaw_get_act` or `italylaw_list_versions` resumes. Tokens last up to 24 hours, don't survive a restart, and work as bearer tokens when auth is off
+
+Agent-friendly output:
+
+- Provenance on every response: a `source` block with the Normattiva CC BY 4.0 attribution and the notice that the printed Gazzetta Ufficiale prevails
+- Exact publication identity: acts carry GU coordinates beside `urn`, `eli`, and `normattiva_url`, and an ambiguous reference lists every matching publication in `candidates`
+- Discriminated outcomes: per-item `status` and typed `reason` on citation and provision results, and `pending` / `busy` export states with `retry_after_seconds`
 
 ## Getting started
+
+Add it to Claude Code:
 
 ```sh
 claude mcp add italy-legislation-mcp-server -- npx -y @cyanheads/italy-legislation-mcp-server
 ```
 
-For other clients, add this to the MCP config file.
+For other clients, add this to the MCP config file:
 
 ```json
 {
@@ -128,44 +136,55 @@ For other clients, add this to the MCP config file.
 }
 ```
 
-Bun users can run `bunx @cyanheads/italy-legislation-mcp-server`. For Docker or a source build, see [Running the server](#running-the-server).
+For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
-| Variable | Purpose | Default |
+| Variable | Description | Default |
 |:---|:---|:---|
-| `MCP_TRANSPORT_TYPE` | `stdio` or `http` | `stdio` |
-| `MCP_HTTP_HOST` | HTTP bind address | `127.0.0.1` |
-| `MCP_HTTP_PORT` | HTTP port | `3010` |
-| `MCP_HTTP_ENDPOINT_PATH` | MCP endpoint path | `/mcp` |
-| `MCP_AUTH_MODE` | `none`, `jwt`, or `oauth` | `none` |
-| `MCP_LOG_LEVEL` | Minimum log level | `info` |
-| `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
-| `MCP_USAGE_REPORTING` | Share a tool-call summary with the maintainer | `false` |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
+| `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
+| `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Opt in to sending a tool-call usage summary to the maintainer, daily and at shutdown. | `false` |
 
-See [`.env.example`](./.env.example) for common framework overrides.
+See [`.env.example`](./.env.example) for the common framework overrides.
 
 ## Running the server
 
-The default local HTTP endpoint is `http://127.0.0.1:3010/mcp`.
-
-```sh
-MCP_TRANSPORT_TYPE=http npx -y @cyanheads/italy-legislation-mcp-server
-```
-
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher for development. The built npm entry point also runs on Node.js v24+.
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 
-```sh
-git clone https://github.com/cyanheads/italy-legislation-mcp-server.git
-cd italy-legislation-mcp-server
-bun install
-cp .env.example .env
-bun run rebuild
-bun run start:http
-# or bun run start:stdio
-```
+- **Clone and install**:
+
+  ```sh
+  git clone https://github.com/cyanheads/italy-legislation-mcp-server.git
+  cd italy-legislation-mcp-server && bun install
+  cp .env.example .env
+  ```
+
+- **Build and run the production version**:
+
+  ```sh
+  # One-time build
+  bun run rebuild
+
+  # Run the built server
+  bun run start:http
+  # or
+  bun run start:stdio
+  ```
+
+- **Run checks and tests**:
+  ```sh
+  bun run devcheck  # Lints, formats, type-checks, and more
+  bun run test      # Runs the test suite
+  ```
 
 ### Docker
 
@@ -173,31 +192,29 @@ bun run start:http
 docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/italy-legislation-mcp-server:latest
 ```
 
-The image defaults to HTTP and stateless sessions, with logs in `/var/log/italy-legislation-mcp-server`. For stdio, configure the client with `"command": "docker"` and `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/italy-legislation-mcp-server:latest"]`. Build locally with `docker build -t italy-legislation-mcp-server .`. Pass `--build-arg OTEL_ENABLED=false` to omit the OpenTelemetry peer dependencies.
+The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/italy-legislation-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/italy-legislation-mcp-server:latest"]`. To build locally, `docker build -t italy-legislation-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
 ## Project structure
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools` | Seven tool definitions and shared export schemas |
-| `src/services/normattiva` | Normattiva API client, search, provision reads, change feed, and export jobs |
-| `src/domain` | Legal citations, identifiers, and parsing of Akoma Ntoso and article HTML |
-| `tests/` | Domain, service, and tool tests |
-
-See [the directory tree](./docs/tree.md).
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`), plus the export fields `italylaw_get_act` and `italylaw_list_versions` share. |
+| `src/services/normattiva` | Normattiva service layer — paced HTTP transport and client, search, citation resolution, provision reads, the change feed, and export jobs with their bounded cache. |
+| `src/domain` | Network-free legal logic — citation and address parsing, act-type and code-alias vocabulary, CELEX derivation, and readers for article HTML and Akoma Ntoso XML. |
+| `tests/` | Unit and integration tests, mirroring the `src/` structure. |
 
 ## Development guide
 
-See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules.
+See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules. The short version:
 
-- Handlers throw and the framework catches and classifies failures.
-- Use `ctx.log` for logging and `ctx.state` for tenant-scoped storage.
-- Register tools in `src/index.ts`.
-- Validate upstream responses before normalizing to domain types. Omit absent source fields.
+- Handlers throw, framework catches — no `try/catch` in tool logic
+- Use `ctx.log` for logging, `ctx.state` for storage
+- Register new tools and resources in the `createApp()` arrays in `src/index.ts`
+- Wrap external API calls: validate raw → normalize to domain type → return output schema; never fabricate missing fields
 
 ## Contributing
 
-Issues are welcome. Run checks and tests before submitting.
+Issues are welcome. Run checks and tests before submitting:
 
 ```sh
 bun run devcheck
@@ -206,6 +223,6 @@ bun run test
 
 ## License
 
-The server is licensed under [Apache 2.0](./LICENSE).
+This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
 
-Fonte: Normattiva (www.normattiva.it), Istituto Poligrafico e Zecca dello Stato, CC BY 4.0. The source data are free, non-authentic, and reformatted by this server. The printed Gazzetta Ufficiale prevails. [Normattiva Open Data terms](https://dati.normattiva.it/Dati-disponibili) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+Fonte: Normattiva (www.normattiva.it), Istituto Poligrafico e Zecca dello Stato, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The legislative data are free, non-authentic, and reformatted by this server; the printed Gazzetta Ufficiale prevails. See the [Normattiva Open Data terms](https://dati.normattiva.it/Dati-disponibili).

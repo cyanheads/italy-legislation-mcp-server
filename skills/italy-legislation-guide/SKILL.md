@@ -1,0 +1,33 @@
+---
+name: italy-legislation-guide
+description: Use with italylaw_* to disambiguate Italian state acts, locate a code article or annex, verify wording in force on a date, or trace a consolidated-text change to the underlying provision and amendment.
+license: Apache-2.0
+metadata:
+  author: "cyanheads"
+  version: "1.0"
+---
+
+## Scope
+
+Use the keyless Normattiva corpus for Italian state legislation. Use other sources for regional law, case law, EU legislation itself, or bulk downloads.
+
+## Identifiers
+
+- An exact Gazzetta Ufficiale (GU) publication is the pair `codice_redazionale` and `data_gu` (publication code and date). Take the pair from a search result, resolved citation, ambiguity candidate, or change-feed act. An annual act number or GU issue number alone can point to multiple publications.
+- `italylaw_lookup_citation` also returns the provision address and date selection when present in the citation. Keep them with the resolved publication. For example, `art. 2043 c.c.` resolves to article 2043 in annex 2 of R.D. 262/1942. Use `italylaw_list_reference` for code aliases, identifier forms, or valid act types.
+- For `italylaw_get_act`, copy the exact `path` from its current outline or returned candidate paths. Identical printed labels can occur in different parts of an act.
+
+## Gates
+
+- Resolve ambiguous citations and type mismatches before quoting. Check each candidate against the cited instrument, then select its exact GU pair. If Italian keyword search yields no match, try different Italian terms or wider filters. Additional filters beyond type and year can disable exact phrase matching. Check the returned title or `eu_references` for the exact EU instrument and inspect the Italian measure before concluding it implements that instrument.
+- For wording on a specific day, read the provision using that calendar date. For original wording, select the original version separately. Search's `in_force_on` includes acts that had already been repealed by the selected date. Establish the wording and its applicability from provision-level evidence. GU publication, enactment, export expression, lifecycle event, and feed dates describe different things.
+- A partial provision outline can omit later commi. When today's article is incomplete, use `italylaw_get_act` and follow its exact article path. For an original or historical read the service cannot verify, follow the returned official Normattiva link for the requested version when available. Leave the wording unverified if you cannot obtain that version. Keep the exact annex, suffix, comma and letter when retrying.
+
+## Core chain
+
+Resolve the citation with `italylaw_lookup_citation`, or identify the act with `italylaw_search_acts` for a topic search. Carry the GU pair and the applicable article, annex and date into `italylaw_get_provision`. To select a narrower passage, use the provision outline's printed comma labels, including leading zeros and suffixes.
+
+## Workflows
+
+- **Trace an amendment.** `italylaw_track_changes` finds reported consolidated-text changes in a window. Use `italylaw_list_versions` on the affected act for lifecycle events and their source references. Treat unresolved modifier or notice codes as leads. Read the same provision at the relevant dates to see what changed.
+- **Continue interrupted work.** Resubmit only `unprocessed` citations or provision selectors, retaining the act and date for provisions. For a pending or busy export that returns a `job_token`, wait as indicated and resume `italylaw_get_act` or `italylaw_list_versions` with that token, retaining the desired part or date window. If busy without a token, retry with the act when indicated. If the token expires, restart with the act.

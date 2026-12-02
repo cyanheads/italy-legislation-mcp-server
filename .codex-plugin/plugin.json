@@ -1,7 +1,7 @@
 {
   "name": "italy-legislation-mcp-server",
   "version": "0.1.1",
-  "description": "Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -34,8 +34,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "italy-legislation-mcp-server",
-    "shortDescription": "Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Search Normattiva for Italian state acts and resolve citations to their Gazzetta Ufficiale publication. Read the Italian text of an article as originally published or in force on a given date. Browse the current act, inspect its lifecycle, and see which modifying acts Normattiva reports.",
+    "shortDescription": "Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Italian state legislation from Normattiva, published by the Istituto Poligrafico e Zecca dello Stato. Search acts, resolve citations to their Gazzetta Ufficiale publication, read articles as originally published or in force on a given date, browse the current consolidated text and its lifecycle, and follow recent changes.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

@@ -127,13 +127,12 @@ WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
-ARG APP_VERSION=0.1.1
+ARG APP_VERSION
 LABEL org.opencontainers.image.title="italy-legislation-mcp-server"
-LABEL org.opencontainers.image.description="Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/italy-legislation-mcp-server"
-LABEL org.opencontainers.image.url="https://github.com/cyanheads/italy-legislation-mcp-server"
 
 # The manifest comes from the build context: the deps stage's copy was rewritten
 # by the OTel install, and the runtime reads only its name, version, and type.

@@ -2,7 +2,7 @@
   "name": "@cyanheads/italy-legislation-mcp-server",
   "version": "0.1.1",
   "mcpName": "io.github.cyanheads/italy-legislation-mcp-server",
-  "description": "Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Italian state legislation in Normattiva, resolve citations, read articles in force on any date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

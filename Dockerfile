@@ -127,7 +127,7 @@ WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
-ARG APP_VERSION=0.1.0
+ARG APP_VERSION=0.1.1
 LABEL org.opencontainers.image.title="italy-legislation-mcp-server"
 LABEL org.opencontainers.image.description="Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"

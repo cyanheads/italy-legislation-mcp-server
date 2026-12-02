@@ -10,7 +10,7 @@ import {
   SOURCE,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { actCoordinatesKey } from '../../domain/reference.js';
+import { actCoordinatesKey, CONSTITUTION, isConstitution } from '../../domain/reference.js';
 import { actFromDetail } from './act-from-detail.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import { searchActs, type searchInput } from './search-acts.js';
@@ -143,29 +143,54 @@ async function byCitation(locator: ExactAct, signal: AbortSignal): Promise<Resol
   const number = locator.number === undefined ? undefined : Number(locator.number);
   if (number !== undefined && (!Number.isSafeInteger(number) || number > 2_147_483_647))
     return miss('unknown_act');
-  const { type, enacted_on: enacted, year } = locator;
+  const { type, enacted_on: enacted, year, alternate_year: alternateYear } = locator;
+  if (
+    type?.code === CONSTITUTION.type_code &&
+    number === undefined &&
+    year === Number(CONSTITUTION.enacted_on.slice(0, 4)) &&
+    (enacted === undefined || enacted === CONSTITUTION.enacted_on)
+  ) {
+    return resultFor(
+      await searchMatches(
+        {
+          type: type.code,
+          published_from: CONSTITUTION.coordinates.data_gu,
+          published_to: CONSTITUTION.coordinates.data_gu,
+        },
+        (act) => isConstitution(act.type_code, act) && matchesEnactment(act, locator),
+        signal,
+      ),
+    );
+  }
+  const years = alternateYear === undefined ? [year] : [year, alternateYear];
   const filters = {
-    year,
     ...(number === undefined ? {} : { number }),
     ...(enacted && { month: Number(enacted.slice(5, 7)), day: Number(enacted.slice(8, 10)) }),
   };
-  const exact = (act: VerifiedActIdentity) => matchesEnactment(act, locator);
-  const candidates = await searchMatches(
-    { ...filters, ...(type && { type: type.code }) },
-    (act) => exact(act) && (!type || act.type_code === type.code),
-    signal,
-  );
+  const candidates: VerifiedActIdentity[] = [];
+  for (const candidateYear of years) {
+    const enactment = { ...locator, year: candidateYear };
+    candidates.push(
+      ...(await searchMatches(
+        { ...filters, year: candidateYear, ...(type && { type: type.code }) },
+        (act) => matchesEnactment(act, enactment) && (!type || act.type_code === type.code),
+        signal,
+      )),
+    );
+  }
   if (candidates.length || !type || number === undefined) return resultFor(candidates);
-  const alternatives = await searchMatches(
-    { year, number },
-    (act) =>
-      Boolean(
-        act.type_code &&
-          act.type_code !== type.code &&
-          matchesEnactment(act, { number: String(number), year }),
-      ),
-    signal,
-  );
+  const alternatives: VerifiedActIdentity[] = [];
+  for (const candidateYear of years) {
+    const enactment = { number: String(number), year: candidateYear };
+    alternatives.push(
+      ...(await searchMatches(
+        { year: candidateYear, number },
+        (act) =>
+          Boolean(act.type_code && act.type_code !== type.code && matchesEnactment(act, enactment)),
+        signal,
+      )),
+    );
+  }
   if (!alternatives.length) return miss('unknown_act');
   return {
     status: 'not_found',
@@ -226,7 +251,13 @@ export async function lookupCitations(citations: string[], caller: AbortSignal) 
     const key =
       locator.kind === 'coordinates'
         ? actCoordinatesKey(locator.coordinates)
-        : JSON.stringify([locator.type?.code, locator.number, locator.year, locator.enacted_on]);
+        : JSON.stringify([
+            locator.type?.code,
+            locator.number,
+            locator.year,
+            locator.enacted_on,
+            locator.alternate_year,
+          ]);
     try {
       const result = resolved.get(key) ?? (await findAct(locator, signal));
       signal.throwIfAborted();

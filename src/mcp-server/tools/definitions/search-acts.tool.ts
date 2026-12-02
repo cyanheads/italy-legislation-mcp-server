@@ -21,6 +21,7 @@ const facetList = z.array(
     .describe('One category in the search breakdown.'),
 );
 export const searchActsTool = tool('italylaw_search_acts', {
+  title: 'Search Italian state acts',
   description:
     'Search Italian state acts by Italian words in titles or article text, act type, enactment or publication dates, and number. Results follow publication order. Use the returned GU coordinates with italylaw_get_act or italylaw_get_provision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -31,18 +32,23 @@ export const searchActsTool = tool('italylaw_search_acts', {
       .describe('Matched acts with exact publication identifiers.'),
     facets: z
       .object({
-        type: facetList.describe('Matching categories by act type, when supplied.'),
-        year: facetList.describe('Matching categories by enactment year, when supplied.'),
-        issuer: facetList.describe('Matching categories by issuer, when supplied.'),
+        type: facetList.optional().describe('Matching categories by act type, when requested.'),
+        year: facetList
+          .optional()
+          .describe('Matching categories by enactment year, when requested.'),
+        issuer: facetList.optional().describe('Matching categories by issuer, when requested.'),
       })
-      .describe('Search breakdowns as supplied by Normattiva.'),
+      .optional()
+      .describe('Requested search breakdowns as supplied by Normattiva.'),
     total: z.int().describe('Total upstream matches.'),
     offset: z.int().describe('Starting result offset.'),
     limit: z.int().describe('Effective page size.'),
     sort: z.enum(['newest', 'oldest']).describe('Publication sort order.'),
     filters: searchFilters.describe('Normalized search filters.'),
     next_offset: z.int().optional().describe('Pass this offset to read the next page.'),
-    notices: z.array(z.string()).describe('Limit adjustments or zero-result guidance.'),
+    notices: z
+      .array(z.string())
+      .describe('Matching behavior, date semantics, limit adjustments, or zero-result guidance.'),
     source: sourceSchema.describe('Normattiva attribution and usage notice.'),
   }),
   errors: [

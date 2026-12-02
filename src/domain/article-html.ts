@@ -197,7 +197,10 @@ function plainAttachment(node: Element): (LegalNode | string)[] {
       continue;
     }
     if (line) canReadHeading = false;
-    const commaNumber = article && legalLabel('comma', line);
+    const commaNumber =
+      article && /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+)?\.(?=\s|$)/i.test(line)
+        ? legalLabel('comma', line)
+        : undefined;
     const letterNumber = comma && legalLabel('letter', line);
     if (article && commaNumber) {
       comma = { kind: 'comma', label: `${commaNumber}.`, labelInText: true, children: [] };

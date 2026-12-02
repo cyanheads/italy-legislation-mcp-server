@@ -6,7 +6,11 @@ import { isoDateSchema, SOURCE, type VerifiedActIdentity } from '../../domain/co
 import {
   ACT_TYPES,
   actCoordinatesKey,
+  actUrn,
+  CONSTITUTION,
   findActType,
+  isConstitution,
+  labelNumber,
   normattivaEli,
   normattivaUrnUrl,
 } from '../../domain/reference.js';
@@ -18,9 +22,20 @@ import type {
 } from './normattiva-dto.js';
 
 const optionalText = z.string().trim().optional();
+const facetCategories = z.enum(['type', 'year', 'issuer']);
+const providerFacetKeys = {
+  type: 'codice_tipo_provvedimento',
+  year: 'anno_provvedimento',
+  issuer: 'descrizione_emettitore',
+} satisfies Record<z.infer<typeof facetCategories>, string>;
+
 export const searchFilters = z.strictObject({
-  query: optionalText.describe('Italian words in the title or article text.'),
-  title_words: optionalText.describe('Italian words matched in the title only.'),
+  query: optionalText.describe(
+    'Italian words in titles or article text. With only type and/or year filters, all words must match and quotes group a phrase. With any other filter, individual words can match and quotes do not enforce phrases.',
+  ),
+  title_words: optionalText.describe(
+    'Italian words in titles only. Individual words can match and quotes do not enforce phrases.',
+  ),
   type: optionalText.describe('Act type code or Italian name, e.g. PLE or LEGGE.'),
   number: z.int().positive().optional().describe('Annual act number.'),
   year: z.int().min(1).max(9999).optional().describe('Year of enactment.'),
@@ -34,10 +49,23 @@ export const searchFilters = z.strictObject({
   published_to: isoDateSchema
     .optional()
     .describe('Last Gazzetta Ufficiale publication date, inclusive.'),
-  in_force_on: isoDateSchema.optional().describe('Match acts in force on this date.'),
-  status: z.enum(['unamended', 'amended', 'repealed']).optional().describe('Consolidation status.'),
+  in_force_on: isoDateSchema
+    .optional()
+    .describe(
+      'Match acts that entered into force by this date, including repealed acts. Use italylaw_get_provision for text in force on a date.',
+    ),
+  status: z
+    .enum(['unamended', 'amended', 'repealed'])
+    .optional()
+    .describe('Normattiva consolidation class, applied independently of in_force_on.'),
 });
 export const searchInput = searchFilters.extend({
+  facets: z
+    .array(facetCategories)
+    .optional()
+    .describe(
+      'Include selected match breakdowns by type, enactment year, or issuer. Omit or pass an empty array for no breakdowns.',
+    ),
   sort: z
     .enum(['newest', 'oldest'])
     .default('newest')
@@ -56,10 +84,12 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
       reason: 'unexpected_upstream_response',
     });
   const entry = findActType(type);
-  const number =
-    label.match(/,\s*n\.\s*(\d+)/i)?.[1] ??
-    row.numeroAttoAlfanumerico?.match(/^\d+/)?.[0] ??
-    row.numeroProvvedimento?.trim();
+  const constitution = isConstitution(entry?.code, coordinates);
+  const number = constitution
+    ? undefined
+    : (labelNumber(label) ??
+      row.numeroAttoAlfanumerico?.match(/^\d+/)?.[0] ??
+      row.numeroProvvedimento?.trim());
   const components =
     row.annoProvvedimento && row.meseProvvedimento && row.giornoProvvedimento
       ? [
@@ -68,11 +98,10 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
           row.giornoProvvedimento.padStart(2, '0'),
         ].join('-')
       : undefined;
-  const enacted = isoDateSchema.safeParse(components ?? row.dataEmanazione?.slice(0, 10));
-  const urn =
-    entry?.urn_token && enacted.success && (number || entry.code === 'COS')
-      ? `urn:nir:stato:${entry.urn_token}:${enacted.data}${number && entry.code !== 'COS' ? `;${number}` : ''}`
-      : undefined;
+  const enacted_on =
+    isoDateSchema.safeParse(components ?? row.dataEmanazione?.slice(0, 10)).data ??
+    (constitution ? CONSTITUTION.enacted_on : undefined);
+  const urn = actUrn(entry, enacted_on, number);
   let title = row.titoloAtto?.trim();
   if (title?.startsWith('[') && title.endsWith(']')) title = title.slice(1, -1);
   title = title?.replace(/\s+/g, ' ').trim();
@@ -87,7 +116,7 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
     ...(entry ? { type_code: entry.code } : {}),
     ...(title ? { title } : {}),
     ...(number ? { number } : {}),
-    ...(enacted.success ? { enacted_on: enacted.data } : {}),
+    ...(enacted_on ? { enacted_on } : {}),
     ...(urn ? { urn } : {}),
     eli,
     normattiva_url: urn ? normattivaUrnUrl(urn) : eli,
@@ -97,7 +126,7 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
 
 /** Read the exact requested window, including offsets that straddle API pages. */
 export async function searchActs(input: z.output<typeof searchInput>, signal: AbortSignal) {
-  const { sort, offset, limit: requested, ...filters } = input;
+  const { sort, offset, limit: requested, facets, ...filters } = input;
   for (const key of ['query', 'title_words', 'type'] as const)
     if (!filters[key]) delete filters[key];
   const limit = Math.min(500, requested),
@@ -132,7 +161,27 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
   const api = getNormattivaClient();
   const orderType: NormattivaAdvancedSearch['orderType'] =
     sort === 'newest' ? 'recente' : 'vecchio';
-  const simpleQuery = query && Object.keys(filters).length === 1 ? query : undefined;
+  const simpleQuery =
+    query &&
+    Object.entries(filters).every(
+      ([key, value]) => value === undefined || key === 'query' || key === 'type' || key === 'year',
+    )
+      ? query
+      : undefined;
+  if (!simpleQuery && (query || title_words)) {
+    notices.push(
+      'With these filters, search terms match individual words and quotes do not enforce phrases.',
+    );
+  }
+  if (in_force_on) {
+    notices.push(
+      'Acts that entered into force by the requested date can include repealed acts. Use italylaw_get_provision for text in force on a date.',
+    );
+  }
+  const filtriMap = {
+    ...(actType && { codice_tipo_provvedimento: actType.code }),
+    ...(year !== undefined && { anno_provvedimento: String(year) }),
+  };
   const advancedFilters = {
     ...(query ? { testoRicerca: query } : {}),
     ...(title_words ? { titoloRicerca: title_words } : {}),
@@ -159,7 +208,14 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
       limitaAnniVigenza: false,
     };
     return simpleQuery
-      ? api.simpleSearch({ ...basic, testoRicerca: simpleQuery }, signal)
+      ? api.simpleSearch(
+          {
+            ...basic,
+            testoRicerca: simpleQuery,
+            ...((actType || year !== undefined) && { filtriMap }),
+          },
+          signal,
+        )
       : api.advancedSearch({ ...basic, ...advancedFilters }, signal);
   };
   const page = Math.floor(offset / limit) + 1,
@@ -197,13 +253,11 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
     if (type && number)
       notices.push('Retry without the type. Ordinary acts share a number series.');
   }
-  const facets = (key: string) =>
-    (first.facetMap?.[key] ?? []).map(({ codice, descrizione, valore }) => {
+  const readFacet = (category: z.infer<typeof facetCategories>) =>
+    (first.facetMap?.[providerFacetKeys[category]] ?? []).map(({ codice, descrizione, valore }) => {
       const label =
         descrizione ||
-        (key === 'codice_tipo_provvedimento'
-          ? ACT_TYPES.find((type) => type.code === codice)?.label
-          : undefined);
+        (category === 'type' ? ACT_TYPES.find((type) => type.code === codice)?.label : undefined);
       return {
         code: codice,
         ...(label && { label }),
@@ -212,11 +266,11 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
     });
   return {
     acts: rows.map(actFromRow),
-    facets: {
-      type: facets('codice_tipo_provvedimento'),
-      year: facets('anno_provvedimento'),
-      issuer: facets('descrizione_emettitore'),
-    },
+    ...(facets?.length && {
+      facets: Object.fromEntries(
+        [...new Set(facets)].map((category) => [category, readFacet(category)]),
+      ),
+    }),
     total,
     offset,
     limit,

@@ -43,6 +43,7 @@ const bill = z
 
 /** Return the original publication event and subsequent lifecycle events with linked sources. */
 export const listVersionsTool = tool('italylaw_list_versions', {
+  title: 'List Italian act lifecycle events',
   description:
     'List act-level lifecycle events newest first, with linked source acts and parliamentary bills. Filter by inclusive lifecycle dates and page with offset. The dates describe the act lifecycle. For the text of an article on a particular date, use italylaw_get_provision. Pending export tokens also work with italylaw_get_act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

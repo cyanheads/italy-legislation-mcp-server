@@ -140,6 +140,11 @@ const provisionResult = z
         status: z
           .literal('outline')
           .describe('The result lists addressable commi instead of legal text.'),
+        partial: z
+          .literal(true)
+          .optional()
+          .describe('The outline covers the available fragment and the article may continue.'),
+        normattiva_url: officialLink,
         commi: z
           .array(
             z
@@ -180,6 +185,7 @@ const provisionResult = z
         status: z
           .literal('unsupported_address')
           .describe('The requested address could not be represented or verified.'),
+        normattiva_url: officialLink,
       })
       .describe('A provision address unavailable with the supported selectors.'),
   ])

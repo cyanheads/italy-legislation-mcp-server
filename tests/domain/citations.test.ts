@@ -9,6 +9,42 @@ import { dateSelectionSchema, resolveDateSelection, romeToday } from '@/domain/c
 import { ACT_TYPES, articleUrn, findActType, normattivaEli } from '@/domain/reference.js';
 
 describe('Italian citations', () => {
+  it.each([
+    ['art. 12 cod. civ.', 2],
+    ['art. 12 cod. pen.', 1],
+    ['art. 12 cod. proc. civ.', 1],
+    ['art. 12 cod. proc. pen.', undefined],
+    ['art. 12 disp. prel.', 1],
+    ['art. 12 disp. prel. c.c.', 1],
+    ['art. 12 preleggi', 1],
+  ])('accepts %s and preserves its annex', (input, annex) => {
+    expect(parseCitation(input)).toMatchObject({ kind: 'citation', provision: { article: '12' } });
+    const parsed = parseCitation(input);
+    expect(parsed.kind === 'citation' && parsed.provision?.annex).toBe(annex);
+  });
+
+  it('recognizes both centuries of a short year without changing four-digit citations', () => {
+    expect(parseCitation('L. 241/90')).toMatchObject({
+      kind: 'citation',
+      year: 1990,
+      alternate_year: 2090,
+      number: '241',
+    });
+    expect(parseCitation('L. 241/9')).toEqual({ kind: 'unrecognized_citation' });
+  });
+
+  it.each([
+    'legge.costituzionale:2001-10-18;3',
+    'decreto.legislativo.luogotenenziale:1944-09-14;288',
+  ])('parses the verified %s URN', (identifier) => {
+    expect(parseCitation(`urn:nir:stato:${identifier}~art1@originale`)).toMatchObject({
+      kind: 'citation',
+      urn: `urn:nir:stato:${identifier}`,
+      provision: { article: '1' },
+      date_selection: { kind: 'original' },
+    });
+  });
+
   it('normalizes exact act criteria and keeps printed article identity', () => {
     expect(
       parseCitation('art. 01-bis, comma 2, lett. b) della legge 7 agosto 1990, n. 0241'),
@@ -91,7 +127,11 @@ describe('act reference', () => {
     expect(ACT_TYPES).toHaveLength(30);
     expect(new Set(ACT_TYPES.map(({ code }) => code)).size).toBe(30);
     expect(findActType(' d.l. ')).toMatchObject({ code: 'PDL', urn_token: 'decreto.legge' });
-    expect(findActType('l. cost.')).toEqual({ code: 'PLC', label: 'LEGGE COSTITUZIONALE' });
+    expect(findActType('l. cost.')).toEqual({
+      code: 'PLC',
+      label: 'LEGGE COSTITUZIONALE',
+      urn_token: 'legge.costituzionale',
+    });
     expect(findActType('DECRETO LEGISLATIVO')).toMatchObject({ code: 'PLL' });
     expect(findActType('PCM_DPC')).toEqual({
       code: 'PCM_DPC',
@@ -120,6 +160,28 @@ describe('act reference', () => {
         celex: '32006R1907',
       },
       { kind: 'directive', label: 'direttiva 12/34/UE', number: '12/34' },
+    ]);
+  });
+
+  it('reads the two-digit year of a legacy EEC or EC regulation as twentieth-century', () => {
+    expect(
+      extractEuReferences(
+        'Applicazione del regolamento (CEE) n. 1408/71, del regolamento (CE) n. 1103/97 e del regolamento (UE) n. 1/12.',
+      ),
+    ).toEqual([
+      {
+        kind: 'regulation',
+        label: 'regolamento (CEE) n. 1408/71',
+        number: '1408/71',
+        celex: '31971R1408',
+      },
+      {
+        kind: 'regulation',
+        label: 'regolamento (CE) n. 1103/97',
+        number: '1103/97',
+        celex: '31997R1103',
+      },
+      { kind: 'regulation', label: 'regolamento (UE) n. 1/12', number: '1/12' },
     ]);
   });
 });

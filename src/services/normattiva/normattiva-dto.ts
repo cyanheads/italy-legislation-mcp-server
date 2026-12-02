@@ -11,8 +11,11 @@ type PagedSearch = {
   limitaAnniVigenza?: boolean;
 };
 
-/** Unstructured text search request. */
-export type NormattivaSimpleSearch = PagedSearch & { testoRicerca: string };
+/** Text search with optional type and enactment-year facets. */
+export type NormattivaSimpleSearch = PagedSearch & {
+  testoRicerca: string;
+  filtriMap?: { codice_tipo_provvedimento?: string; anno_provvedimento?: string };
+};
 
 /** Structured search request using the production portal's field names. */
 export type NormattivaAdvancedSearch = PagedSearch & {
@@ -52,7 +55,7 @@ export type NormattivaCoordinatesRequest = {
 export type NormattivaExportFilters = {
   filtriMap: { codice_tipo_provvedimento: string };
   numeroProvvedimento?: number;
-  annoProvvedimento: number;
+  annoProvvedimento?: number;
   meseProvvedimento?: number;
   giornoProvvedimento?: number;
 };
@@ -124,7 +127,7 @@ const detailActSchema = z.object({
   dataPubblicazioneInGazzetta: optionalText,
   articoloDataInizioVigenza: z
     .string()
-    .regex(/^\d{8}$/)
+    .regex(/^(?:0|\d{8})$/)
     .nullish(),
   articoloDataFineVigenza: z
     .string()

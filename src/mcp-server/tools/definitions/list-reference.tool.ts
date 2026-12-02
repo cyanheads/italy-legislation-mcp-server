@@ -68,6 +68,7 @@ async function collections(signal: AbortSignal) {
   return grouped;
 }
 export const listReferenceTool = tool('italylaw_list_reference', {
+  title: 'Look up Italian legislation reference data',
   description:
     'Look up Italian act types and code abbreviations, Normattiva identifier and date syntax, coverage, error codes, and bulk collections. Only the collections section requires a network read.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

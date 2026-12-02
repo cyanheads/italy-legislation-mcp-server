@@ -11,10 +11,11 @@ import { listVersionsTool } from '@/mcp-server/tools/definitions/list-versions.t
 import {
   cacheCurrentExport,
   getValidatedExport,
+  observeChange,
+  readFreshExport,
 } from '@/services/normattiva/current-export-cache.js';
 import { reclaimableExportJob } from '@/services/normattiva/export-admission.js';
 import { readExportArchive } from '@/services/normattiva/export-archive.js';
-import { getCachedCurrentAct, observeChange } from '@/services/normattiva/export-service.js';
 import { exportZip } from './export-fixture.js';
 
 const act = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
@@ -172,7 +173,7 @@ it('accepts an unamended V expression dated to the original publication', async 
   for (let index = 0; index < 48; index++) {
     cacheCurrentExport({ ...act, codice_redazionale: `EX${index}` }, archive, Date.now());
   }
-  expect(getCachedCurrentAct(act, today)).toBeUndefined();
+  expect(readFreshExport(act, today)).toBeUndefined();
   const before = fetch.mock.calls.length;
   const evicted = await advance(
     runToolContract(getActTool, { job_token: token, wait_seconds: 0 }, { context }),

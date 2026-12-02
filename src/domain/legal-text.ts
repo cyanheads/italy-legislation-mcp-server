@@ -58,11 +58,11 @@ const articleLabel =
   /^(?:\(\(\s*)?art(?:icolo)?\.?\s+(\d+(?:(?:\s*-\s*|\s+)(?:bis|ter|quater|quinquies|sexies|septies|octies|novies|decies|[a-z]+decies|vicies))?)(?![\w-])/i;
 const commaLabel = /^(?:\(\(\s*)?(\d+(?:\s*-\s*[a-z]+)?)(?:[.)]|(?=\s*\)\)))/i;
 const letterLabel = /^(?:\(\(\s*)?([a-z]+(?:\s*-\s*[a-z]+)?)\)/i;
+const labelPatterns = { article: articleLabel, comma: commaLabel, letter: letterLabel };
 
 /** Extract a verified legal label from a printed number or amendment line. */
 export function legalLabel(kind: 'article' | 'comma' | 'letter', text: string): string | undefined {
-  const pattern = { article: articleLabel, comma: commaLabel, letter: letterLabel }[kind];
-  return pattern
+  return labelPatterns[kind]
     .exec(text.trim())?.[1]
     ?.toLowerCase()
     .replace(/\s*-\s*|\s+/g, '-');
@@ -96,16 +96,18 @@ function descendants(node: LegalNode, kind: LegalKind): LegalNode[] {
 }
 
 function parts(node: LegalNode, parent = ''): Part[] {
-  const nodes = node.children.filter((child): child is LegalNode => typeof child !== 'string');
-  const scopes = nodes.filter((child) => child.kind !== 'comma' && child.kind !== 'letter');
-  return scopes.map((child, index) => {
-    const label = child.label || child.id || child.kind;
-    const duplicate = scopes.some(
-      (other, otherIndex) =>
-        otherIndex !== index &&
-        normalizePart(other.label || other.id || other.kind) === normalizePart(label),
-    );
-    const segment = duplicate ? `${label} [${child.id ?? index + 1}]` : label;
+  const scopes = node.children
+    .filter((child): child is LegalNode => typeof child !== 'string')
+    .filter((child) => child.kind !== 'comma' && child.kind !== 'letter')
+    .map((child) => {
+      const label = child.label || child.id || child.kind;
+      return { child, label, key: normalizePart(label) };
+    });
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { key } of scopes) (seen.has(key) ? repeated : seen).add(key);
+  return scopes.map(({ child, label, key }, index) => {
+    const segment = repeated.has(key) ? `${label} [${child.id ?? index + 1}]` : label;
     const path = parent ? `${parent} / ${segment}` : segment;
     return { node: child, path, children: parts(child, path) };
   });
@@ -242,6 +244,19 @@ function numberedCommi(node: LegalNode): { number: string; node: LegalNode }[] {
     const number = legalLabel('comma', comma.label);
     return number ? [{ number, node: comma }] : [];
   });
+}
+
+/** Detect the structure at Normattiva's observed first split boundary. */
+export function mayBeFirstArticleFragment(node: LegalNode): boolean {
+  const commi = numberedCommi(node);
+  if (commi[0]?.number !== '1') return false;
+  let previous = 1;
+  for (const { number } of commi) {
+    const base = Number(number.split('-')[0]);
+    if (base < previous) return false;
+    previous = base;
+  }
+  return previous === 100;
 }
 
 /** Report printed addressable comma labels and complete rendered lengths. */

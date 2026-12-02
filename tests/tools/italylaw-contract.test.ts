@@ -185,6 +185,7 @@ describe('MCP discovery contracts', () => {
           type: 'L.',
           month: 1,
           day: 1,
+          facets: ['type'],
           sort: 'oldest',
           offset: 1,
           limit: 2,
@@ -196,12 +197,14 @@ describe('MCP discovery contracts', () => {
         { codice_redazionale: '000G0002', number: '2' },
         { codice_redazionale: '00G0003', number: '3' },
       ],
-      facets: { type: [{ code: 'PLE', label: 'LEGGE', count: 4 }] },
       total: 4,
       offset: 1,
       limit: 2,
       next_offset: 3,
       sort: 'oldest',
+    });
+    expect(searchActsTool.output.parse(result).facets).toEqual({
+      type: [{ code: 'PLE', label: 'LEGGE', count: 4 }],
     });
   });
 

@@ -39,7 +39,6 @@ const apiPrefix = '/t/normattiva.api/bff-opendata/v1/api/v1';
 const downloadPrefix = '/t/normattiva.api/file-download/v1/download/';
 const errorLimitBytes = 64 * 1024;
 const zipLimitBytes = 64 * 1024 * 1024;
-const noRetry = { retryable: false };
 
 const submitPath = '/ricerca-asincrona/nuova-ricerca';
 const confirmPath = '/ricerca-asincrona/conferma-ricerca';
@@ -70,7 +69,7 @@ export class NormattivaClient {
     this.urnCooldownMs = options.urnCooldownMs ?? 180_000;
   }
 
-  /** Searches using only unstructured title and full-text terms. */
+  /** Searches text with all words or a quoted phrase, optionally filtered by type and year. */
   simpleSearch(input: NormattivaSimpleSearch, signal: AbortSignal): Promise<NormattivaSearchPage> {
     return this.search('/ricerca/semplice', input, signal);
   }
@@ -258,7 +257,7 @@ export class NormattivaClient {
   downloadZip(token: string, signal: AbortSignal): Promise<Uint8Array> {
     const path = exportDownloadPath(token);
     return this.transport.read(async (attemptSignal) => {
-      const response = await this.request(path, attemptSignal, async (response, bodySignal) =>
+      const outcome = await this.request(path, attemptSignal, async (response, bodySignal) =>
         response.status === 302
           ? {
               location: validateFileLocation(
@@ -268,9 +267,9 @@ export class NormattivaClient {
             }
           : { bytes: await readZip(response, bodySignal) },
       );
-      if ('bytes' in response && response.bytes) return response.bytes;
+      if ('bytes' in outcome) return outcome.bytes;
       return this.transport.exchange(
-        response.location,
+        outcome.location,
         { headers: headers() },
         attemptSignal,
         readZip,
@@ -325,11 +324,14 @@ async function readDetail(
   );
   const envelope = validate(detailEnvelopeSchema, json);
   if (response.status === 404) {
-    const diagnostic = envelope.message ?? envelope.data?.message ?? '';
-    if (/\bdataPubblicazioneGazzetta:.*\bcodiceRedazionale:.*\bidArticolo:/s.test(diagnostic)) {
+    const diagnostic = envelope.message?.trim() || envelope.data?.message?.trim() || '';
+    if (
+      /^nessun articolo trovato[.!]?$/i.test(diagnostic) ||
+      /\bdataPubblicazioneGazzetta:.*\bcodiceRedazionale:.*\bidArticolo:/s.test(diagnostic)
+    ) {
       return { status: 'not_found', reason: 'article_absent' };
     }
-    if (envelope.code === '404' && /^atto non trovato[.!]?$/i.test(diagnostic.trim())) {
+    if (envelope.code === '404' && /^atto non trovato[.!]?$/i.test(diagnostic)) {
       return { status: 'not_found', reason: 'unknown_act' };
     }
     throw httpFailure(response);
@@ -412,14 +414,14 @@ async function readExportStatus(
 function expiredJob() {
   return notFound('Normattiva no longer recognizes the export job.', {
     reason: 'expired_export_job',
-    ...noRetry,
+    retryable: false,
   });
 }
 
 function failedExport() {
   return serviceUnavailable('Normattiva failed to prepare the export.', {
     reason: 'export_failed',
-    ...noRetry,
+    retryable: false,
   });
 }
 
@@ -431,13 +433,10 @@ function approvedUrl(raw: string | null, base: string): URL {
   ) {
     throw unsafeExport();
   }
-  let url: URL;
-  try {
-    url = new URL(raw, base);
-  } catch {
+  const url = URL.parse(raw, base);
+  if (!url || url.origin !== origin || url.username || url.password || url.hash) {
     throw unsafeExport();
   }
-  if (url.origin !== origin || url.username || url.password || url.hash) throw unsafeExport();
   return url;
 }
 

@@ -3,7 +3,6 @@
 import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { parseCitation, parseProvisionAddress } from '../../domain/citations.js';
 import {
-  type ActCoordinates,
   type DateSelection,
   type ISODate,
   type ProvisionAddress,
@@ -20,8 +19,8 @@ import {
   selectProvision,
 } from '../../domain/legal-text.js';
 import { actCoordinatesKey } from '../../domain/reference.js';
+import { readFreshExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
-import { getCachedCurrentAct } from './export-service.js';
 import type { ProvisionInput, ProvisionOutput, ProvisionResult } from './provision-contract.js';
 import { provisionUrl, readProvisionArticle } from './provision-detail.js';
 
@@ -31,6 +30,8 @@ const unsupportedAddress =
   'Open the official act link or use italylaw_get_act for the current outline. The requested selector could not be verified.';
 const outlineGuidance =
   'Call italylaw_get_provision again with an exact comma label or an inclusive range of listed labels. Add letter for a single comma.';
+const unnumberedOutlineGuidance =
+  'No addressable comma labels could be verified. To read the whole article, omit outline and retry with the article only.';
 const maximumWholeArticleCharacters = 12_000;
 
 function invalidSelection(message: string) {
@@ -42,6 +43,7 @@ function renderResult(
   address: ProvisionAddress,
   outline: boolean,
   textSource: 'article' | 'current_export',
+  partialGuidance?: string,
 ): ProvisionResult {
   const result = selectProvision(tree, address, { articleResponse: textSource === 'article' });
   if (result.status === 'unsupported_address') {
@@ -55,13 +57,15 @@ function renderResult(
   const heading = node.heading ? { heading: node.heading } : {};
   if (outline) {
     const scope = address.comma ? { ...node, children: nodes } : node;
+    const commi = outlineCommi(scope);
     return {
       address,
       status: 'outline',
       label,
       ...heading,
-      commi: outlineCommi(scope),
-      guidance: outlineGuidance,
+      commi,
+      guidance: partialGuidance ?? (commi.length ? outlineGuidance : unnumberedOutlineGuidance),
+      ...(partialGuidance && { partial: true }),
     };
   }
   const text_markdown = nodes.map(renderLegalText).join('\n\n');
@@ -94,9 +98,50 @@ async function readOne(
   const result = await readProvisionArticle(act, address, date, today, exactPublication, signal);
   const url = provisionUrl(act, address, date);
   const link = url ? { normattiva_url: url } : {};
+  const current = date.kind === 'date' && date.as_of === today;
+  const fragmentGuidance = current
+    ? 'Normattiva may have returned only the first fragment. Call italylaw_get_act for the full current article.'
+    : 'Normattiva may have returned only the first fragment. Open the official Normattiva reference for the requested version.';
+  const fragmentUnavailable: ProvisionResult = {
+    status: 'unsupported_address',
+    address,
+    guidance: fragmentGuidance,
+    ...link,
+  };
+  const fromCurrentExport = (confirmMissing = false): ProvisionResult | undefined => {
+    if (!current) return;
+    const cached = readFreshExport(act, today)?.document;
+    if (!cached || actCoordinatesKey(cached.identity) !== actCoordinatesKey(act)) return;
+    const recovered = renderResult(cached.tree, address, outline, 'current_export');
+    if (recovered.status === 'found') return { ...recovered, ...link };
+    if (recovered.status === 'outline') return recovered;
+    if (
+      confirmMissing &&
+      recovered.status === 'not_found' &&
+      recovered.reason === 'selector_absent'
+    )
+      return recovered;
+    return;
+  };
   switch (result.status) {
     case 'article': {
-      const rendered = renderResult(result.tree, address, outline, 'article');
+      const partialOutline = result.possiblyPartial && !address.comma;
+      const rendered = renderResult(
+        result.tree,
+        address,
+        outline || partialOutline,
+        'article',
+        partialOutline ? fragmentGuidance : undefined,
+      );
+      if (partialOutline && rendered.status === 'outline') {
+        return fromCurrentExport() ?? { ...rendered, ...link };
+      }
+      if (
+        result.possiblyPartial &&
+        (rendered.status === 'not_found' || rendered.status === 'unsupported_address')
+      ) {
+        return fromCurrentExport(true) ?? fragmentUnavailable;
+      }
       if (rendered.status !== 'found') return rendered;
       const { valid_from } = result.validity;
       return {
@@ -118,28 +163,18 @@ async function readOne(
       };
     case 'unsupported_address':
       return { status: 'unsupported_address', address, guidance: unsupportedAddress };
-    case 'upstream_refused': {
-      const coordinates: ActCoordinates = {
-        codice_redazionale: act.codice_redazionale,
-        data_gu: act.data_gu,
-      };
-      const current =
-        date.kind === 'date' && date.as_of === today
-          ? getCachedCurrentAct(coordinates, today)
-          : undefined;
-      if (current && actCoordinatesKey(current.identity) === actCoordinatesKey(coordinates)) {
-        const recovered = renderResult(current.tree, address, outline, 'current_export');
-        if (recovered.status === 'found') return { ...recovered, ...link };
-        if (recovered.status === 'outline') return recovered;
-      }
-      return {
-        ...result,
-        address,
-        ...link,
-        guidance:
-          'Retry the requested version after the indicated wait or open its official Normattiva reference.',
-      };
-    }
+    case 'unverified_fragment':
+      return fromCurrentExport(true) ?? fragmentUnavailable;
+    case 'upstream_refused':
+      return (
+        fromCurrentExport() ?? {
+          ...result,
+          address,
+          ...link,
+          guidance:
+            'Retry the requested version after the indicated wait or open its official Normattiva reference.',
+        }
+      );
   }
 }
 

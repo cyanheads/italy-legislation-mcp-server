@@ -10,11 +10,20 @@ import {
   type ProvisionAddress,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { type LegalNode, selectProvision } from '../../domain/legal-text.js';
+import {
+  type LegalNode,
+  legalLabel,
+  mayBeFirstArticleFragment,
+  selectProvision,
+} from '../../domain/legal-text.js';
 import {
   actCoordinatesKey,
+  actUrn,
   articleUrn,
+  CONSTITUTION,
   findActType,
+  isConstitution,
+  labelNumber,
   normattivaUrnUrl,
 } from '../../domain/reference.js';
 import { actFromDetail, detailPublicationDate } from './act-from-detail.js';
@@ -32,6 +41,7 @@ interface Validity {
 }
 
 interface Article {
+  possiblyPartial: boolean;
   status: 'article';
   tree: LegalNode;
   validity: Validity;
@@ -40,6 +50,7 @@ interface Article {
 type ArticleRead =
   | Article
   | { status: 'article_absent' | 'unsupported_address' }
+  | { status: 'unverified_fragment' }
   | { status: 'upstream_refused'; retry_after_seconds?: number }
   | { status: 'ambiguous'; candidates: VerifiedActIdentity[] };
 
@@ -101,13 +112,30 @@ function invalidArticle(message: string) {
   return serializationError(message, { reason: 'unexpected_upstream_response' });
 }
 
+function hasAbsenceMarker(node: LegalNode): boolean {
+  if (!node.children.every((child) => typeof child === 'string')) return false;
+  const [first, second, extra] = node.children.join('').trim().split('\n', 3);
+  if (first === undefined || extra !== undefined) return false;
+  const marker = /^NON ANCORA ESISTENTE O VIGENTE[.!]?$/i;
+  if (second === undefined) return marker.test(first);
+  return (
+    legalLabel('article', first) === legalLabel('article', node.label) && marker.test(second.trim())
+  );
+}
+
 function publicationMatches(detail: NormattivaDetailAct, act: VerifiedActIdentity): boolean {
   const code = detail.codiceRedazionale?.toUpperCase();
   const typeCode = detail.tipoProvvedimentoCodice?.trim().toUpperCase();
   const typeName = detail.tipoProvvedimentoDescrizione?.trim();
   const detailType = typeName && findActType(typeName);
-  const number = detail.numeroProvvedimento || detail.titolo.match(/,\s*n\.\s*(\d+)/i)?.[1];
+  const number = detail.numeroProvvedimento || labelNumber(detail.titolo);
   const [year, month, day] = act.enacted_on?.split('-').map(Number) ?? [];
+  const sparseConstitution = isConstitution(act.type_code, act);
+  const matchesDatePart = (expected: number | undefined, upstream: number | null | undefined) =>
+    expected === undefined ||
+    upstream == null ||
+    upstream === expected ||
+    (sparseConstitution && upstream === 0);
   return (
     detailPublicationDate(detail) === act.data_gu &&
     (!code || code === act.codice_redazionale) &&
@@ -116,12 +144,10 @@ function publicationMatches(detail: NormattivaDetailAct, act: VerifiedActIdentit
       (detailType && act.type_code
         ? detailType.code === act.type_code
         : typeName.toUpperCase() === act.type.toUpperCase())) &&
-    (!act.number || !number || Number(number) === Number(act.number)) &&
-    (year === undefined || detail.annoProvvedimento == null || detail.annoProvvedimento === year) &&
-    (month === undefined ||
-      detail.meseProvvedimento == null ||
-      detail.meseProvvedimento === month) &&
-    (day === undefined || detail.giornoProvvedimento == null || detail.giornoProvvedimento === day)
+    (!number || (!sparseConstitution && (!act.number || Number(number) === Number(act.number)))) &&
+    matchesDatePart(year, detail.annoProvvedimento) &&
+    matchesDatePart(month, detail.meseProvvedimento) &&
+    matchesDatePart(day, detail.giornoProvvedimento)
   );
 }
 
@@ -131,7 +157,9 @@ async function sameDayPublications(
 ): Promise<VerifiedActIdentity[]> {
   const number = Number(act.number);
   if ((!Number.isSafeInteger(number) || number < 1) && act.type_code !== 'COS') return [];
-  const [year, month, day] = act.enacted_on?.split('-').map(Number) ?? [];
+  const [year, month, day] = isConstitution(act.type_code, act)
+    ? []
+    : (act.enacted_on?.split('-').map(Number) ?? []);
   const matches = new Map<string, VerifiedActIdentity>();
   let offset: number | undefined = 0;
   while (offset !== undefined) {
@@ -221,11 +249,11 @@ export async function readProvisionArticle(
   const urn = act.urn && articleUrn(act.urn, address, selection);
   const coordinates = coordinatesRequest(act, address, selection);
   const useCoordinates =
-    !!coordinates &&
+    coordinates !== undefined &&
     (!urn || (exactPublication && selection.kind === 'date' && selection.as_of === today));
   const client = getNormattivaClient();
   let result: NormattivaDetailResult;
-  if (useCoordinates && coordinates) result = await client.detailCoordinates(coordinates, signal);
+  if (useCoordinates) result = await client.detailCoordinates(coordinates, signal);
   else if (urn) result = await client.detailUrn({ urn }, signal);
   else return { status: 'unsupported_address' };
   signal.throwIfAborted();
@@ -273,18 +301,22 @@ export async function readProvisionArticle(
         if (distinct.length < 2)
           throw invalidArticle('Normattiva returned duplicate publication candidates.');
         return { status: 'ambiguous', candidates: distinct };
-      } else {
-        throw invalidArticle(
-          'Normattiva did not provide exact coordinates for its publication candidates.',
-        );
       }
+      throw invalidArticle(
+        'Normattiva did not provide exact coordinates for its publication candidates.',
+      );
     }
   } else {
     detail = result.act;
   }
   if (!publicationMatches(detail, act))
     throw invalidArticle('Normattiva returned an article for a different publication.');
-  if (!useCoordinates && !detail.codiceRedazionale) {
+  const canonicalConstitution =
+    isConstitution(act.type_code, act) &&
+    act.urn === actUrn(findActType(CONSTITUTION.type_code), CONSTITUTION.enacted_on, undefined) &&
+    (detail.tipoProvvedimentoCodice === CONSTITUTION.type_code ||
+      findActType(detail.tipoProvvedimentoDescrizione ?? '')?.code === CONSTITUTION.type_code);
+  if (!useCoordinates && !detail.codiceRedazionale && !canonicalConstitution) {
     const candidates = await sameDayPublications(act, signal);
     if (candidates.length > 1) return { status: 'ambiguous', candidates };
     if (
@@ -297,27 +329,41 @@ export async function readProvisionArticle(
     }
   }
   if (!detail.articoloHtml?.trim()) return { status: 'unsupported_address' };
-  const validity = validityOf(detail);
-  if (selection.kind === 'date') {
-    const { valid_from, valid_to } = validity;
-    if (
-      (valid_from && selection.as_of < valid_from) ||
-      (valid_to && selection.as_of > valid_to) ||
-      (useCoordinates && (!valid_from || valid_to === undefined))
-    ) {
-      return { status: 'unsupported_address' };
-    }
-  }
   const tree = parseArticleHtml(detail.articoloHtml);
   const selector = {
     article: address.article,
     ...(address.suffix && { suffix: address.suffix }),
     ...(address.annex && { annex: address.annex }),
   };
-  if (selectProvision(tree, selector, { articleResponse: true }).status !== 'found') {
+  const selected = selectProvision(tree, selector, { articleResponse: true });
+  if (selected.status !== 'found') {
     throw invalidArticle('Normattiva HTML does not identify the requested article.');
   }
-  const article: Article = { status: 'article', tree, validity };
+  if (detail.articoloDataInizioVigenza === '0') {
+    const end = compactDate(detail.articoloDataFineVigenza);
+    if (
+      selection.kind === 'date' &&
+      end &&
+      selection.as_of <= end &&
+      hasAbsenceMarker(selected.node)
+    ) {
+      return { status: 'article_absent' };
+    }
+    throw invalidArticle('Normattiva returned an unrecognized article absence placeholder.');
+  }
+  const possiblyPartial = mayBeFirstArticleFragment(selected.node);
+  const validity = validityOf(detail);
+  if (selection.kind === 'date') {
+    const { valid_from, valid_to } = validity;
+    if (
+      (valid_from && selection.as_of < valid_from) ||
+      (valid_to && selection.as_of > valid_to) ||
+      ((useCoordinates || possiblyPartial) && (!valid_from || valid_to === undefined))
+    ) {
+      return { status: possiblyPartial ? 'unverified_fragment' : 'unsupported_address' };
+    }
+  }
+  const article: Article = { status: 'article', tree, validity, possiblyPartial };
   const historical = selection.kind === 'original' || selection.as_of < today;
   cacheArticle(key, article, detail.articoloHtml.length, historical ? 3_600_000 : 120_000);
   return article;

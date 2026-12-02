@@ -31,6 +31,7 @@ const change = z
   })
   .describe('One act and its observed consolidated-text change date.');
 export const trackChangesTool = tool('italylaw_track_changes', {
+  title: 'Track changes to Italian acts',
   description:
     'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. Use italylaw_list_versions for the lifecycle of a particular act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

@@ -72,16 +72,12 @@ function preserveEdges(source: string, replacement: string): string {
 }
 
 function safeLink(source: string): string | undefined {
-  try {
-    const url = new URL(source, normattiva);
-    if (!['http:', 'https:', 'urn:'].includes(url.protocol) || url.username || url.password) {
-      return undefined;
-    }
-    if (/^[a-z][a-z\d+.-]*:/i.test(source)) {
-      return source.replace(/[<>\s]/g, encodeURIComponent);
-    }
-    return url.href;
-  } catch {
+  const url = URL.parse(source, normattiva);
+  if (!url || !['http:', 'https:', 'urn:'].includes(url.protocol) || url.username || url.password) {
     return undefined;
   }
+  if (/^[a-z][a-z\d+.-]*:/i.test(source)) {
+    return source.replace(/[<>\s]/g, encodeURIComponent);
+  }
+  return url.href;
 }

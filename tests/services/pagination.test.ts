@@ -2,6 +2,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import type { z } from 'zod';
 import { searchActsTool } from '@/mcp-server/tools/definitions/search-acts.tool.js';
 import { trackChangesTool } from '@/mcp-server/tools/definitions/track-changes.tool.js';
 
@@ -115,7 +116,13 @@ it('keeps acts and facet counts when Normattiva omits category descriptions', as
       },
     }),
   });
-  const result = await run(runToolContract(searchActsTool, { query: 'legge', limit: 25 }));
+  const result = await run(
+    runToolContract(searchActsTool, {
+      query: 'legge',
+      limit: 25,
+      facets: ['type', 'year', 'issuer'],
+    }),
+  );
   success(result, {
     total: 900,
     next_offset: 25,
@@ -170,6 +177,141 @@ it('returns a final partial page and an empty out-of-range page', async () => {
   );
   success(beyond, { acts: [], total: 3, offset: 7 });
   expect(beyond.structuredContent).not.toHaveProperty('next_offset');
+});
+
+it('sends vigenza and the repeal class independently for metadata-only search', async () => {
+  page(advancedPath, [row(1)], 1, 1, {
+    denominazioneAtto: 'LEGGE',
+    annoProvvedimento: 2000,
+    classeProvvedimento: '3',
+    vigenza: '2026-12-02',
+  });
+  const result = await run(
+    runToolContract(searchActsTool, {
+      type: 'PLE',
+      year: 2000,
+      status: 'repealed',
+      in_force_on: '2026-12-02',
+    }),
+  );
+  success(result, {
+    acts: [{ codice_redazionale: '00G00001' }],
+    filters: { status: 'repealed', in_force_on: '2026-12-02' },
+    total: 1,
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['type', { type: 'L.' }, { codice_tipo_provvedimento: 'PLE' }],
+  ['year', { year: 2000 }, { anno_provvedimento: '2000' }],
+  [
+    'type and year',
+    { type: 'L.', year: 2000 },
+    { codice_tipo_provvedimento: 'PLE', anno_provvedimento: '2000' },
+  ],
+] as const)(
+  'keeps a quoted query on simple search with %s on both pages',
+  async (_name, filters, filtriMap) => {
+    const query = '"danno ingiusto"';
+    page(simplePath, [row(1), row(2)], 4, 1, {
+      testoRicerca: query,
+      filtriMap,
+      paginazione: { paginaCorrente: 1, numeroElementiPerPagina: 2 },
+    });
+    page(simplePath, [row(3), row(4)], 4, 2, {
+      testoRicerca: query,
+      filtriMap,
+      paginazione: { paginaCorrente: 2, numeroElementiPerPagina: 2 },
+    });
+    const result = await run(
+      runToolContract(searchActsTool, { query, ...filters, offset: 1, limit: 2 }),
+    );
+    success(result, {
+      acts: [{ codice_redazionale: '00G00002' }, { codice_redazionale: '00G00003' }],
+      next_offset: 3,
+      filters: { query, ...filters },
+      notices: [],
+    });
+  },
+);
+
+it('reports individual-word matching for advanced full-text and title searches', async () => {
+  page(advancedPath, [row(1)], 1, 1, {
+    testoRicerca: '"danno ingiusto"',
+    titoloRicerca: '2019/1937',
+    dataInizioPubProvvedimento: '2000-01-01',
+  });
+  const result = await run(
+    runToolContract(searchActsTool, {
+      query: '"danno ingiusto"',
+      title_words: '2019/1937',
+      published_from: '2000-01-01',
+    }),
+  );
+  success(result, {
+    notices: [expect.stringMatching(/match individual words.*quotes/i)],
+  });
+});
+
+it('explains the commencement cutoff and points to dated provision lookup', async () => {
+  expect(searchActsTool.input.shape.in_force_on.description).toMatch(
+    /entered into force.*repealed/i,
+  );
+  expect(searchActsTool.input.shape.status.description).toMatch(/independently/i);
+  page(advancedPath, [row(1)], 1, 1, { vigenza: '2026-12-02', classeProvvedimento: '3' });
+  const result = await run(
+    runToolContract(searchActsTool, { in_force_on: '2026-12-02', status: 'repealed' }),
+  );
+  success(result, {
+    notices: [expect.stringMatching(/repealed.*italylaw_get_provision/i)],
+  });
+});
+
+it.each<{ label: string; facets: z.input<typeof searchActsTool.input>['facets'] }>([
+  { label: 'omitted selector', facets: undefined },
+  { label: 'empty selector', facets: [] },
+  { label: 'subset with a duplicate', facets: ['type', 'issuer', 'type'] },
+])('returns only explicitly selected facets with $label', async ({ facets }) => {
+  exchanges.push({
+    path: simplePath,
+    request: { testoRicerca: 'legge' },
+    response: Response.json({
+      listaAtti: [row(1)],
+      numeroAttiTrovati: 1,
+      facetMap: {
+        codice_tipo_provvedimento: [{ codice: 'PLE', valore: 1 }],
+        anno_provvedimento: [{ codice: '2000', valore: 1 }],
+      },
+    }),
+  });
+  const result = await run(
+    runToolContract(searchActsTool, { query: 'legge', ...(facets && { facets }) }),
+  );
+  success(result, { filters: { query: 'legge' }, total: 1, notices: [] });
+  const output = searchActsTool.output.parse(result.structuredContent);
+  expect(output.filters).toEqual({ query: 'legge' });
+  if (facets?.length) {
+    expect(output.facets).toEqual({
+      type: [{ code: 'PLE', label: 'LEGGE', count: 1 }],
+      issuer: [],
+    });
+  } else {
+    expect(result.structuredContent).not.toHaveProperty('facets');
+  }
+});
+
+it('rejects an unknown facet before making an upstream request', async () => {
+  const result = await runToolContract<Parameters<typeof runToolContract>[0]>(searchActsTool, {
+    query: 'legge',
+    facets: ['publisher'],
+  });
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.InvalidParams },
+  });
+  expect(payloadText(result)).toContain('facets');
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('rejects a feed page that returns fewer rows than reported', async () => {

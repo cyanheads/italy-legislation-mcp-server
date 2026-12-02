@@ -178,12 +178,7 @@ function parseIdentity(
   const title = children(child(act, 'preface'), 'p')
     .map((paragraph) => label(child(paragraph, 'docTitle')))
     .find(Boolean);
-  const eli =
-    'https://www.normattiva.it/eli/id/' +
-    coordinates.data.data_gu.replaceAll('-', '/') +
-    '/' +
-    coordinates.data.codice_redazionale +
-    (eliForm ? `/${eliForm.toUpperCase()}` : '');
+  const eli = `https://www.normattiva.it/eli/id/${coordinates.data.data_gu.replaceAll('-', '/')}/${coordinates.data.codice_redazionale}${eliForm ? `/${eliForm.toUpperCase()}` : ''}`;
   const expression_mode =
     eliForm?.toUpperCase() === 'ORIGINAL'
       ? 'original'

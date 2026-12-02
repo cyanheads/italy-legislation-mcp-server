@@ -12,7 +12,7 @@ import { getProvision } from '../../../services/normattiva/provision-service.js'
 export const getProvisionTool = tool('italylaw_get_provision', {
   title: 'Read Italian legislative provisions',
   description:
-    'Read Italian articles, commi and lettere. Provide a citation with an article or provide act and provisions separately. Select original text with original or text in force on a Rome calendar date with as_of. If no version is selected, read text in force today in Rome. For a long article that returns a comma outline, repeat with the listed labels. Resubmit unprocessed selectors with the same act and version.',
+    'Read Italian articles, commi and lettere. Provide a citation with an article or provide act and provisions separately. Select original text with original or text in force on a Rome calendar date with as_of. If no version is selected, read text in force today in Rome. Repeat a comma outline with the listed labels and follow its guidance when partial is true. Resubmit unprocessed selectors with the same act and version.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: provisionInput,
   output: provisionOutput,

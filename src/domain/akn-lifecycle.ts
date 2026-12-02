@@ -39,6 +39,7 @@ const urnTypes = new Map([
   ['decretodelpresidentedellarepubblica', 'decreto.del.presidente.della.repubblica'],
   ['regio_decreto', 'regio.decreto'],
 ]);
+const billUri = /(?::ddl:|scheda\.progetto\.legge)/i;
 
 function source(uri: string): VersionSource {
   const matched = /^\/akn\/it\/act\/([^/]+)\/([^/]+)\/(\d{4}-\d{2}-\d{2})\/([^/]+)(?:\/|$)/.exec(
@@ -107,8 +108,7 @@ export function readLifecycle(meta: XmlElement): { versions: AknVersion[]; bills
     for (const id of links(attr(step, 'refersTo'))) {
       const reference = referenceById.get(id);
       const uri = attr(reference, 'href') || attr(step, 'href');
-      if (!/^[SC]\.\s*\d+$/i.test(id) && !/(?::ddl:|scheda\.progetto\.legge)/i.test(uri ?? ''))
-        continue;
+      if (!/^[SC]\.\s*\d+$/i.test(id) && !billUri.test(uri ?? '')) continue;
       bills.set(id, {
         label: attr(reference, 'showAs') || attr(step, 'showAs') || id,
         ...(uri && { uri }),
@@ -118,7 +118,7 @@ export function readLifecycle(meta: XmlElement): { versions: AknVersion[]; bills
   for (const ref of references) {
     const uri = attr(ref, 'href');
     const id = attr(ref, 'eId');
-    if (id && uri && !bills.has(id) && /(?::ddl:|scheda\.progetto\.legge)/i.test(uri)) {
+    if (id && uri && !bills.has(id) && billUri.test(uri)) {
       bills.set(id, { label: attr(ref, 'showAs') || id, uri });
     }
   }

@@ -269,13 +269,11 @@ export async function readJson(
   maxBytes = jsonLimitBytes,
 ): Promise<unknown> {
   const bytes = await readBytes(response, signal, maxBytes);
-  let value: unknown;
   try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     throw invalidResponse();
   }
-  return value;
 }
 
 /** Validates already decoded provider data and preserves the selected schema's inferred type. */

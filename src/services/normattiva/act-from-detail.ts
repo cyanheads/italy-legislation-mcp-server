@@ -8,7 +8,15 @@ import {
   type ISODate,
   isoDateSchema,
 } from '../../domain/contracts.js';
-import { findActType, normattivaEli, normattivaUrnUrl } from '../../domain/reference.js';
+import {
+  actUrn,
+  CONSTITUTION,
+  findActType,
+  isConstitution,
+  labelNumber,
+  normattivaEli,
+  normattivaUrnUrl,
+} from '../../domain/reference.js';
 import type { NormattivaDetailAct } from './normattiva-dto.js';
 
 function dateFromParts(
@@ -58,19 +66,17 @@ export function actFromDetail(
     });
   }
   const codice_redazionale = code ?? requested?.codice_redazionale;
-  const enacted_on = dateFromParts(
-    detail.annoProvvedimento,
-    detail.meseProvvedimento,
-    detail.giornoProvvedimento,
-  );
-  const number =
-    detail.numeroProvvedimento && detail.numeroProvvedimento > 0
+  const constitution =
+    codice_redazionale && data_gu && isConstitution(entry?.code, { codice_redazionale, data_gu });
+  const enacted_on =
+    dateFromParts(detail.annoProvvedimento, detail.meseProvvedimento, detail.giornoProvvedimento) ??
+    (constitution ? CONSTITUTION.enacted_on : undefined);
+  const number = constitution
+    ? undefined
+    : detail.numeroProvvedimento && detail.numeroProvvedimento > 0
       ? String(detail.numeroProvvedimento)
-      : label.match(/,\s*n\.\s*(\d+)/i)?.[1];
-  const urn =
-    entry?.urn_token && enacted_on && (number || entry.code === 'COS')
-      ? `urn:nir:stato:${entry.urn_token}:${enacted_on}${number && entry.code !== 'COS' ? `;${number}` : ''}`
-      : undefined;
+      : labelNumber(label);
+  const urn = actUrn(entry, enacted_on, number);
   const title = detail.sottoTitolo?.replace(/\s+/g, ' ').trim();
   const eli =
     codice_redazionale && data_gu ? normattivaEli({ codice_redazionale, data_gu }) : undefined;

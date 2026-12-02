@@ -28,6 +28,7 @@ const outlineNode = z
 
 /** Return an outline or select complete current legal text from a verified export. */
 export const getActTool = tool('italylaw_get_act', {
+  title: 'Read current Italian acts',
   description:
     'Read the current consolidated act as an outline or as complete text for a selected part. Omit part for the whole outline. Use an exact outline path, an unambiguous article or section, Preambolo, or an allegato as part. For a historical article use italylaw_get_provision. Pending export tokens also work with italylaw_list_versions.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

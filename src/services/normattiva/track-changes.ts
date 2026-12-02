@@ -8,7 +8,7 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { romeToday, SOURCE, type VerifiedActIdentity } from '../../domain/contracts.js';
 import { actCoordinatesKey } from '../../domain/reference.js';
-import { observeChange } from './export-service.js';
+import { observeChange } from './current-export-cache.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import { actFromRow, searchActs } from './search-acts.js';
 

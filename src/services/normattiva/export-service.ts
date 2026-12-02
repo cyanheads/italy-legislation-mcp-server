@@ -11,25 +11,21 @@ import {
   serviceUnavailable,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
-import type { AknDocument } from '../../domain/akn.js';
 import {
   type ActCoordinates,
   type ActRef,
-  type CitationResolution,
   type ISODate,
   romeToday,
   SOURCE,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { ACT_TYPES, actCoordinatesKey } from '../../domain/reference.js';
-import { cacheCurrentExport, getValidatedExport, readFreshExport } from './current-export-cache.js';
+import { ACT_TYPES, actCoordinatesKey, isConstitution } from '../../domain/reference.js';
+import { cacheCurrentExport, getValidatedExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
 import { reclaimableExportJob } from './export-admission.js';
 import { type ExportArchive, readExportArchive } from './export-archive.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import type { NormattivaExportFilters, NormattivaExportStatus } from './normattiva-dto.js';
-
-export { observeChange } from './current-export-cache.js';
 
 const jobTtlMs = 86_400_000;
 const maxJobs = 128;
@@ -173,10 +169,11 @@ function filtersFor(act: VerifiedActIdentity): NormattivaExportFilters {
     act.type_code ??
     ACT_TYPES.find((kind) => kind.label.toLowerCase() === act.type.toLowerCase())?.code;
   const date = act.enacted_on;
-  const constitution = typeCode === 'COS';
-  const number =
-    !constitution && act.number && /^\d+$/.test(act.number) ? Number(act.number) : undefined;
-  if (!typeCode || !date || (!constitution && (!number || !Number.isSafeInteger(number)))) {
+  if (typeCode && isConstitution(typeCode, act)) {
+    return { filtriMap: { codice_tipo_provvedimento: typeCode } };
+  }
+  const number = act.number && /^\d+$/.test(act.number) ? Number(act.number) : undefined;
+  if (!typeCode || !date || !number || !Number.isSafeInteger(number)) {
     throw validationError(
       'Normattiva did not supply an act type, enactment date and number that uniquely identify an export.',
       {
@@ -194,7 +191,7 @@ function filtersFor(act: VerifiedActIdentity): NormattivaExportFilters {
     annoProvvedimento: year,
     meseProvvedimento: month,
     giornoProvvedimento: day,
-    ...(number !== undefined && { numeroProvvedimento: number }),
+    numeroProvvedimento: number,
   };
 }
 
@@ -323,14 +320,6 @@ async function advance(
   }
 }
 
-/** Serve the exact current validated document without issuing requests during provision fallback. */
-export function getCachedCurrentAct(
-  coordinates: ActCoordinates,
-  today: ISODate,
-): AknDocument | undefined {
-  return readFreshExport(coordinates, today)?.document;
-}
-
 /** Start or resume a bounded current export with the same opaque tokens across both tools. */
 export async function getExport(input: ExportInput, caller: AbortSignal): Promise<ExportResult> {
   caller.throwIfAborted();
@@ -352,7 +341,7 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
   } else {
     if (!input.act)
       throw validationError('Pass one act or job_token.', { reason: 'invalid_selection' });
-    const found: CitationResolution = await resolveAct(input.act, signal);
+    const found = await resolveAct(input.act, signal);
     if (found.status === 'ambiguous')
       return {
         status: 'ambiguous',

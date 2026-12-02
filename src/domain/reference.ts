@@ -27,7 +27,11 @@ export const ACT_TYPES: readonly ActType[] = [
   { code: 'DLL', label: 'DECRETO-LEGGE LUOGOTENENZIALE' },
   { code: 'PLL', label: 'DECRETO LEGISLATIVO', urn_token: 'decreto.legislativo' },
   { code: 'DCS', label: 'DECRETO LEGISLATIVO DEL CAPO PROVVISORIO DELLO STATO' },
-  { code: 'PLG', label: 'DECRETO LEGISLATIVO LUOGOTENENZIALE' },
+  {
+    code: 'PLG',
+    label: 'DECRETO LEGISLATIVO LUOGOTENENZIALE',
+    urn_token: 'decreto.legislativo.luogotenenziale',
+  },
   { code: 'PZP', label: 'DECRETO LEGISLATIVO PRESIDENZIALE' },
   { code: 'PLU', label: 'DECRETO LUOGOTENENZIALE' },
   { code: 'PDM', label: 'DECRETO MINISTERIALE' },
@@ -38,7 +42,7 @@ export const ACT_TYPES: readonly ActType[] = [
   { code: 'DPB', label: 'DETERMINAZIONE DEL COMMISSARIO PER LA PRODUZIONE BELLICA' },
   { code: '8ZL', label: 'DETERMINAZIONE INTERCOMMISSARIALE' },
   { code: 'PLE', label: 'LEGGE', urn_token: 'legge' },
-  { code: 'PLC', label: 'LEGGE COSTITUZIONALE' },
+  { code: 'PLC', label: 'LEGGE COSTITUZIONALE', urn_token: 'legge.costituzionale' },
   { code: 'POR', label: 'ORDINANZA' },
   { code: 'PRD', label: 'REGIO DECRETO', urn_token: 'regio.decreto' },
   { code: 'PRL', label: 'REGIO DECRETO-LEGGE' },
@@ -78,41 +82,85 @@ export interface CodeAlias {
   type_code: string;
 }
 
+/** The Constitution has a single, unnumbered publication with sparse Normattiva metadata. */
+export const CONSTITUTION = {
+  type_code: 'COS',
+  enacted_on: '1947-12-27',
+  coordinates: { codice_redazionale: '047U0001', data_gu: '1947-12-27' },
+} as const satisfies { type_code: string; enacted_on: ISODate; coordinates: ActCoordinates };
+
+/** Match the verified constitutional publication, never a date or type alone. */
+export function isConstitution(typeCode: string | undefined, coordinates: ActCoordinates) {
+  return (
+    typeCode === CONSTITUTION.type_code &&
+    coordinates.codice_redazionale === CONSTITUTION.coordinates.codice_redazionale &&
+    coordinates.data_gu === CONSTITUTION.coordinates.data_gu
+  );
+}
+
+function codeAliases(spellings: string[], identity: Omit<CodeAlias, 'alias'>): CodeAlias[] {
+  return spellings.map((alias) => ({ alias, ...identity }));
+}
+
 /** Code names refer to the enacting acts and verified article locations. */
 export const CODE_ALIASES: readonly CodeAlias[] = [
-  { alias: 'Cost.', label: 'Costituzione', type_code: 'COS', enacted_on: '1947-12-27' },
   {
-    alias: 'c.c.',
+    alias: 'Cost.',
+    label: 'Costituzione',
+    type_code: CONSTITUTION.type_code,
+    enacted_on: CONSTITUTION.enacted_on,
+  },
+  ...codeAliases(['c.c.', 'cod. civ.'], {
     label: 'Codice civile',
     type_code: 'PRD',
     number: '262',
     enacted_on: '1942-03-16',
     annex: 2,
-  },
-  {
-    alias: 'c.p.',
+  }),
+  ...codeAliases(['c.p.', 'cod. pen.'], {
     label: 'Codice penale',
     type_code: 'PRD',
     number: '1398',
     enacted_on: '1930-10-19',
     annex: 1,
-  },
-  {
-    alias: 'c.p.c.',
+  }),
+  ...codeAliases(['c.p.c.', 'cod. proc. civ.'], {
     label: 'Codice di procedura civile',
     type_code: 'PRD',
     number: '1443',
     enacted_on: '1940-10-28',
     annex: 1,
-  },
-  {
-    alias: 'c.p.p.',
+  }),
+  ...codeAliases(['c.p.p.', 'cod. proc. pen.'], {
     label: 'Codice di procedura penale',
     type_code: 'PPR',
     number: '447',
     enacted_on: '1988-09-22',
-  },
+  }),
+  ...codeAliases(['disp. prel.', 'disp. prel. c.c.', 'preleggi'], {
+    label: 'Disposizioni sulla legge in generale',
+    type_code: 'PRD',
+    number: '262',
+    enacted_on: '1942-03-16',
+    annex: 1,
+  }),
 ];
+
+/** Act number printed in an official label such as "LEGGE 7 agosto 1990, n. 241". */
+export function labelNumber(label: string): string | undefined {
+  return /,\s*n\.\s*(\d+)/i.exec(label)?.[1];
+}
+
+/** Act-level URN:NIR for a type with a verified URN token. Only the Constitution has no number. */
+export function actUrn(
+  type: ActType | undefined,
+  enactedOn: ISODate | undefined,
+  number: string | undefined,
+): string | undefined {
+  if (!type?.urn_token || !enactedOn) return undefined;
+  if (type.code === 'COS') return `urn:nir:stato:${type.urn_token}:${enactedOn}`;
+  return number ? `urn:nir:stato:${type.urn_token}:${enactedOn};${number}` : undefined;
+}
 
 /** A stable cache key with both GU coordinates. */
 export function actCoordinatesKey({ codice_redazionale, data_gu }: ActCoordinates): string {

@@ -9,7 +9,7 @@ import {
   type ProvisionAddress,
   provisionAddressSchema,
 } from './contracts.js';
-import { ACT_TYPES, type ActType, CODE_ALIASES, findActType } from './reference.js';
+import { ACT_TYPES, type ActType, actUrn, CODE_ALIASES, findActType } from './reference.js';
 
 interface CitationSelectors {
   annex?: number;
@@ -25,6 +25,7 @@ export type ParsedCitation =
       type?: ActType;
       number?: string;
       year: number;
+      alternate_year?: number;
       enacted_on?: ISODate;
       urn?: string;
     } & CitationSelectors)
@@ -114,6 +115,10 @@ export function parseProvisionAddress(
   return remainder ? undefined : provision;
 }
 
+const urnGrammar = new RegExp(
+  `^urn:nir:stato:([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
+);
+
 function parseUrn(value: string): ParsedCitation {
   const canonical = value
     .toLowerCase()
@@ -121,10 +126,7 @@ function parseUrn(value: string): ParsedCitation {
       /^urn:nir:presidente\.repubblica:decreto:/,
       'urn:nir:stato:decreto.del.presidente.della.repubblica:',
     );
-  const grammar = new RegExp(
-    `^urn:nir:stato:([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
-  );
-  const match = grammar.exec(canonical);
+  const match = urnGrammar.exec(canonical);
   if (!match) return { kind: 'unsupported_identifier' };
   const [, token, date, number, annexLabel, article, articleSuffix, comma, letter, original, asOf] =
     match;
@@ -255,22 +257,37 @@ const longCitation = new RegExp(
   `^(.*?)(\\d{1,2})\\s+(${months.join('|')})\\s+(\\d{4})(?:\\s*,?\\s*(?:n(?:umero)?\\.?\\s*)?(\\d+))?$`,
   'i',
 );
-const shortCitation = /^(.*?)(\d+)\s*\/\s*(\d{4})$/i;
+function shortCitation(value: string) {
+  const slash = value.lastIndexOf('/');
+  if (slash < 0) return;
+  const year = value.slice(slash + 1).trimStart();
+  if (!/^(?:\d{2}|\d{4})$/.test(year)) return;
+  const prefix = value.slice(0, slash).trimEnd();
+  let start = prefix.length;
+  while (start > 0) {
+    const digit = prefix.charCodeAt(start - 1);
+    if (digit < 48 || digit > 57) break;
+    start--;
+  }
+  if (start === prefix.length) return;
+  return { type: prefix.slice(0, start), number: prefix.slice(start), year };
+}
 
 function normalizeNumber(label: string): string {
   return label.replace(/^0+(?=\d)/, '');
 }
 
 function italianAct(value: string): ParsedCitation {
+  const normalized = value.toLowerCase().replace(/[.\s]+/g, '');
   const alias = CODE_ALIASES.find((entry) =>
     [entry.alias, entry.label].some(
-      (form) =>
-        form.toLowerCase().replace(/[.\s]+/g, '') === value.toLowerCase().replace(/[.\s]+/g, ''),
+      (form) => form.toLowerCase().replace(/[.\s]+/g, '') === normalized,
     ),
   );
   if (alias) {
     const type = findActType(alias.type_code);
-    const number = alias.number;
+    const { number } = alias;
+    const urn = actUrn(type, alias.enacted_on, number);
     return {
       kind: 'citation',
       year: Number(alias.enacted_on.slice(0, 4)),
@@ -278,23 +295,20 @@ function italianAct(value: string): ParsedCitation {
       ...(type ? { type } : {}),
       ...(number ? { number } : {}),
       ...(alias.annex === undefined ? {} : { annex: alias.annex }),
-      ...(type?.urn_token
-        ? {
-            urn: `urn:nir:stato:${type.urn_token}:${alias.enacted_on}${number ? `;${number}` : ''}`,
-          }
-        : {}),
+      ...(urn ? { urn } : {}),
     };
   }
   const long = longCitation.exec(value);
-  const short = shortCitation.exec(value);
+  const short = long ? undefined : shortCitation(value);
   if (!long && !short) return { kind: 'unrecognized_citation' };
-  const typeLabel = (long?.[1] ?? short?.[1] ?? '')
+  const typeLabel = (long?.[1] ?? short?.type ?? '')
     .replace(/\bn(?:umero)?\.?\s*$/i, '')
     .replace(/[,;\s]+$/, '');
   const type = typeLabel ? findActType(typeLabel) : undefined;
   if (typeLabel && !type) return { kind: 'unrecognized_citation' };
-  const year = Number(long?.[4] ?? short?.[3]);
-  const label = long?.[5] ?? short?.[2];
+  const shortYear = short?.year.length === 2;
+  const year = shortYear ? 1900 + Number(short.year) : Number(long?.[4] ?? short?.year);
+  const label = long?.[5] ?? short?.number;
   const number = label ? normalizeNumber(label) : undefined;
   if (!year || number === '0' || (!number && type?.code !== 'COS'))
     return { kind: 'unrecognized_citation' };
@@ -309,6 +323,7 @@ function italianAct(value: string): ParsedCitation {
   return {
     kind: 'citation',
     year,
+    ...(shortYear && { alternate_year: year + 100 }),
     ...(type ? { type } : {}),
     ...(number ? { number } : {}),
     ...(result?.success ? { enacted_on: result.data } : {}),

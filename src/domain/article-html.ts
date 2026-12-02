@@ -1,0 +1,274 @@
+/**
+ * @fileoverview Parse Normattiva article HTML without executing or fetching markup.
+ * @module domain/article-html
+ */
+
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { type DefaultTreeAdapterTypes, parseFragment } from 'parse5';
+import { markupElement, markupText } from './legal-markup.js';
+import { type LegalNode, legalLabel } from './legal-text.js';
+
+type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
+type Element = DefaultTreeAdapterTypes.Element;
+
+function isElement(node: HtmlNode): node is Element {
+  return 'tagName' in node;
+}
+
+function hasClass(node: Element, name: string): boolean {
+  return (
+    node.attrs
+      .find((attr) => attr.name === 'class')
+      ?.value.split(/\s+/)
+      .includes(name) ?? false
+  );
+}
+
+function plain(node: HtmlNode): string {
+  if ('value' in node) return node.value;
+  return isElement(node) ? node.childNodes.map(plain).join('') : '';
+}
+
+function textOf(node: Element): string {
+  return plain(node).replace(/\s+/g, ' ').trim();
+}
+
+function idOf(node: Element): string | undefined {
+  return node.attrs.find((attr) => attr.name === 'id' || attr.name === 'eid')?.value;
+}
+
+function nested(node: HtmlNode): (LegalNode | string)[] {
+  if ('value' in node) return [markupText(node.value)];
+  if (!isElement(node) || ['script', 'style', 'template'].includes(node.tagName)) return [];
+  const kind = hasClass(node, 'art-comma-div-akn')
+    ? 'comma'
+    : ['art-lettera-div-akn', 'art-letter-div-akn', 'art-point-div-akn', 'point-akn'].some((name) =>
+          hasClass(node, name),
+        )
+      ? 'letter'
+      : undefined;
+  if (kind) {
+    const markers =
+      kind === 'comma' ? ['comma-num-akn'] : ['lettera-num-akn', 'letter-num-akn', 'point-num-akn'];
+    const marker = node.childNodes.find(
+      (child) => isElement(child) && markers.some((name) => hasClass(child, name)),
+    );
+    const headingNode = node.childNodes.find(
+      (child) =>
+        isElement(child) &&
+        [`${kind}-heading-akn`, 'point-heading-akn'].some((name) => hasClass(child, name)),
+    );
+    const children = expand(
+      node.childNodes.filter((child) => child !== marker && child !== headingNode),
+    );
+    const printed = children.find(
+      (child): child is string => typeof child === 'string' && child.trim().length > 0,
+    );
+    const inferred = printed && legalLabel(kind, printed);
+    const label = marker
+      ? plain(marker).trim()
+      : inferred
+        ? inferred + (kind === 'comma' ? '.' : ')')
+        : '';
+    const id = idOf(node);
+    const heading = headingNode ? plain(headingNode).trim() : undefined;
+    return [
+      {
+        kind,
+        label,
+        ...(id && { id }),
+        ...(heading && { heading }),
+        ...(!marker && inferred && { labelInText: true }),
+        children,
+      },
+    ];
+  }
+  const children = expand(node.childNodes);
+  const attributes = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+  const rendered: (LegalNode | string)[] = [];
+  let text = '';
+  for (const child of children) {
+    if (typeof child === 'string') {
+      text += child;
+    } else {
+      if (text) rendered.push(markupElement(node.tagName, text, attributes));
+      rendered.push(child);
+      text = '';
+    }
+  }
+  if (text || rendered.length === 0) rendered.push(markupElement(node.tagName, text, attributes));
+  return rendered;
+}
+
+function expand(nodes: HtmlNode[]): (LegalNode | string)[] {
+  return nodes.flatMap((node): (LegalNode | string)[] => {
+    if (
+      isElement(node) &&
+      [
+        'art-commi-div-akn',
+        'art-lettere-div-akn',
+        'art-letters-div-akn',
+        'art-points-div-akn',
+        'art_text_in_comma',
+        'art_text_in_lettera',
+      ].some((name) => hasClass(node, name))
+    ) {
+      return expand(node.childNodes);
+    }
+    // A wrapper without formatting may nest points or commi at any depth.
+    if (
+      isElement(node) &&
+      ['div', 'span', 'ul', 'ol'].includes(node.tagName) &&
+      !node.attrs.some(
+        ({ name, value }) =>
+          name === 'class' && /\bart-(?:comma|lettera?|point)-div-akn\b|\bpoint-akn\b/.test(value),
+      )
+    ) {
+      return expand(node.childNodes);
+    }
+    return nested(node);
+  });
+}
+
+function attachmentText(node: HtmlNode): string {
+  if ('value' in node)
+    return node.value
+      .split(/\r\n?|\n/)
+      .map(markupText)
+      .join('\n');
+  if (!isElement(node) || ['script', 'style', 'template'].includes(node.tagName)) return '';
+  return markupElement(
+    node.tagName,
+    node.childNodes.map(attachmentText).join(''),
+    Object.fromEntries(node.attrs.map(({ name, value }) => [name, value])),
+  );
+}
+
+/** Preserve source line boundaries, and use only explicit numbered lines as selectors. */
+function plainAttachment(node: Element): (LegalNode | string)[] {
+  const lines = node.childNodes.map(attachmentText).join('').split('\n');
+  const parts: (LegalNode | string)[] = [];
+  let article: LegalNode | undefined;
+  let comma: LegalNode | undefined;
+  let letter: LegalNode | undefined;
+  let canReadHeading = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (legalLabel('article', line)) {
+      article = { kind: 'article', label: line, children: [] };
+      parts.push(article);
+      comma = undefined;
+      letter = undefined;
+      canReadHeading = true;
+      continue;
+    }
+    if (article && canReadHeading && /^\([^()].*\)\.?$/.test(line)) {
+      article.heading = line;
+      canReadHeading = false;
+      continue;
+    }
+    if (line) canReadHeading = false;
+    const commaNumber = article && legalLabel('comma', line);
+    const letterNumber = comma && legalLabel('letter', line);
+    if (article && commaNumber) {
+      comma = { kind: 'comma', label: `${commaNumber}.`, labelInText: true, children: [] };
+      article.children.push(comma);
+      letter = undefined;
+    } else if (comma && letterNumber) {
+      letter = { kind: 'letter', label: `${letterNumber})`, labelInText: true, children: [] };
+      comma.children.push(letter);
+    }
+    (letter?.children ?? comma?.children ?? article?.children ?? parts).push(`${line}\n`);
+  }
+  return parts;
+}
+
+function* htmlFlow(nodes: HtmlNode[]): Generator<HtmlNode> {
+  for (const node of nodes) {
+    if (
+      isElement(node) &&
+      (hasClass(node, 'bodyTesto') ||
+        hasClass(node, 'article-akn') ||
+        hasClass(node, 'article-div-akn'))
+    ) {
+      yield* htmlFlow(node.childNodes);
+    } else {
+      yield node;
+    }
+  }
+}
+
+/** Parse the article fragment, with preamble and any plain attachment represented separately. */
+export function parseArticleHtml(html: string): LegalNode {
+  const tree: LegalNode = { kind: 'document', label: '', children: [] };
+  let section = tree;
+  let hasArticle = false;
+  for (const node of htmlFlow(parseFragment(html).childNodes)) {
+    if (isElement(node)) {
+      const id = idOf(node);
+      if (hasClass(node, 'article-num-akn') && legalLabel('article', textOf(node))) {
+        section = { kind: 'article', label: textOf(node), ...(id && { id }), children: [] };
+        tree.children.push(section);
+        hasArticle = true;
+        continue;
+      }
+      if (hasClass(node, 'article-heading-akn') && section.kind === 'article') {
+        const heading = textOf(node);
+        if (heading) {
+          section.heading = heading;
+          section.headingMarkdown = nested(node)
+            .filter((part): part is string => typeof part === 'string')
+            .join('')
+            .trim();
+        }
+        continue;
+      }
+      if (hasClass(node, 'preamble-title-akn')) {
+        section = {
+          kind: 'preamble',
+          label: textOf(node) || 'Preambolo',
+          ...(id && { id }),
+          children: [],
+        };
+        continue;
+      }
+      if (hasClass(node, 'preamble-end-akn')) {
+        // Normattiva emits empty preamble sentinels for ordinary articles.
+        if (
+          section.kind === 'preamble' &&
+          section.children.some((part) => typeof part !== 'string' || part.trim())
+        ) {
+          tree.children.push(section);
+        }
+        section = tree;
+        continue;
+      }
+      if (hasClass(node, 'attachment-just-text')) {
+        const parts = plainAttachment(node);
+        const firstLine = parts.find((part) => typeof part !== 'string' || part.trim());
+        const label =
+          typeof firstLine === 'string'
+            ? /^allegato\s+\d+\.?$/i.exec(firstLine.trim())?.[0]
+            : undefined;
+        if (label) tree.children.push({ kind: 'annex', label, children: parts });
+        else tree.children.push(...parts);
+        hasArticle ||= parts.some((part) => typeof part !== 'string' && part.kind === 'article');
+        continue;
+      }
+    }
+    section.children.push(...expand([node]));
+  }
+  if (
+    !hasArticle &&
+    !tree.children.some((node) => typeof node !== 'string' && node.kind === 'preamble')
+  ) {
+    throw new McpError(
+      JsonRpcErrorCode.SerializationError,
+      'Normattiva returned unrecognized article HTML.',
+      {
+        reason: 'unexpected_upstream_response',
+      },
+    );
+  }
+  return tree;
+}

@@ -1,0 +1,324 @@
+/** @fileoverview Obtain and cache verified article detail independently of comma selection. */
+
+import { serializationError } from '@cyanheads/mcp-ts-core/errors';
+import { parseArticleHtml } from '../../domain/article-html.js';
+import {
+  type ActCoordinates,
+  type DateSelection,
+  type ISODate,
+  isoDateSchema,
+  type ProvisionAddress,
+  type VerifiedActIdentity,
+} from '../../domain/contracts.js';
+import { type LegalNode, selectProvision } from '../../domain/legal-text.js';
+import {
+  actCoordinatesKey,
+  articleUrn,
+  findActType,
+  normattivaUrnUrl,
+} from '../../domain/reference.js';
+import { actFromDetail, detailPublicationDate } from './act-from-detail.js';
+import { getNormattivaClient } from './normattiva-client.js';
+import type {
+  NormattivaCoordinatesRequest,
+  NormattivaDetailAct,
+  NormattivaDetailResult,
+} from './normattiva-dto.js';
+import { searchActs } from './search-acts.js';
+
+interface Validity {
+  valid_from?: ISODate;
+  valid_to?: ISODate | null;
+}
+
+interface Article {
+  status: 'article';
+  tree: LegalNode;
+  validity: Validity;
+}
+
+type ArticleRead =
+  | Article
+  | { status: 'article_absent' | 'unsupported_address' }
+  | { status: 'upstream_refused'; retry_after_seconds?: number }
+  | { status: 'ambiguous'; candidates: VerifiedActIdentity[] };
+
+const cache = new Map<string, { article: Article; expiresAt: number; size: number }>();
+const maxCachedCharacters = 2_000_000;
+let cachedCharacters = 0;
+
+function cacheArticle(key: string, article: Article, size: number, ttlMs: number) {
+  if (size > maxCachedCharacters) return;
+  cachedCharacters -= cache.get(key)?.size ?? 0;
+  cache.delete(key);
+  for (const [oldKey, entry] of cache) {
+    if (cache.size < 100 && cachedCharacters + size <= maxCachedCharacters) break;
+    cache.delete(oldKey);
+    cachedCharacters -= entry.size;
+  }
+  cache.set(key, { article, size, expiresAt: Date.now() + ttlMs });
+  cachedCharacters += size;
+}
+
+function readCache(key: string): Article | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  cache.delete(key);
+  if (entry.expiresAt <= Date.now()) {
+    cachedCharacters -= entry.size;
+    return undefined;
+  }
+  cache.set(key, entry);
+  return entry.article;
+}
+
+function compactDate(value: string | null | undefined): ISODate | undefined {
+  if (!value) return undefined;
+  const parsed = isoDateSchema.safeParse(
+    `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}`,
+  );
+  if (!parsed.success)
+    throw invalidArticle('Normattiva returned an invalid article validity date.');
+  return parsed.data;
+}
+
+function validityOf(detail: NormattivaDetailAct): Validity {
+  const valid_from = compactDate(detail.articoloDataInizioVigenza);
+  const valid_to =
+    detail.articoloDataFineVigenza === '99999999'
+      ? null
+      : compactDate(detail.articoloDataFineVigenza);
+  if (valid_from && valid_to && valid_from > valid_to) {
+    throw invalidArticle('Normattiva returned reversed article validity dates.');
+  }
+  return {
+    ...(valid_from && { valid_from }),
+    ...(valid_to !== undefined && { valid_to }),
+  };
+}
+
+function invalidArticle(message: string) {
+  return serializationError(message, { reason: 'unexpected_upstream_response' });
+}
+
+function publicationMatches(detail: NormattivaDetailAct, act: VerifiedActIdentity): boolean {
+  const code = detail.codiceRedazionale?.toUpperCase();
+  const typeCode = detail.tipoProvvedimentoCodice?.trim().toUpperCase();
+  const typeName = detail.tipoProvvedimentoDescrizione?.trim();
+  const detailType = typeName && findActType(typeName);
+  const number = detail.numeroProvvedimento || detail.titolo.match(/,\s*n\.\s*(\d+)/i)?.[1];
+  const [year, month, day] = act.enacted_on?.split('-').map(Number) ?? [];
+  return (
+    detailPublicationDate(detail) === act.data_gu &&
+    (!code || code === act.codice_redazionale) &&
+    (!act.type_code || !typeCode || typeCode === act.type_code) &&
+    (!typeName ||
+      (detailType && act.type_code
+        ? detailType.code === act.type_code
+        : typeName.toUpperCase() === act.type.toUpperCase())) &&
+    (!act.number || !number || Number(number) === Number(act.number)) &&
+    (year === undefined || detail.annoProvvedimento == null || detail.annoProvvedimento === year) &&
+    (month === undefined ||
+      detail.meseProvvedimento == null ||
+      detail.meseProvvedimento === month) &&
+    (day === undefined || detail.giornoProvvedimento == null || detail.giornoProvvedimento === day)
+  );
+}
+
+async function sameDayPublications(
+  act: VerifiedActIdentity,
+  signal: AbortSignal,
+): Promise<VerifiedActIdentity[]> {
+  const number = Number(act.number);
+  if ((!Number.isSafeInteger(number) || number < 1) && act.type_code !== 'COS') return [];
+  const [year, month, day] = act.enacted_on?.split('-').map(Number) ?? [];
+  const matches = new Map<string, VerifiedActIdentity>();
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    const page = await searchActs(
+      {
+        ...(act.type_code && { type: act.type_code }),
+        ...(Number.isSafeInteger(number) && number > 0 && { number }),
+        ...(year && { year }),
+        ...(month && { month }),
+        ...(day && { day }),
+        published_from: act.data_gu,
+        published_to: act.data_gu,
+        limit: 500,
+        sort: 'newest',
+        offset,
+      },
+      signal,
+    );
+    for (const candidate of page.acts) {
+      if (
+        candidate.data_gu !== act.data_gu ||
+        (act.type_code && candidate.type_code !== act.type_code) ||
+        (act.number && candidate.number !== act.number) ||
+        (act.enacted_on && candidate.enacted_on !== act.enacted_on)
+      )
+        continue;
+      matches.set(actCoordinatesKey(candidate), candidate);
+    }
+    offset = page.next_offset;
+  }
+  return [...matches.values()];
+}
+
+function coordinatesRequest(
+  act: ActCoordinates,
+  address: ProvisionAddress,
+  selection: DateSelection,
+): NormattivaCoordinatesRequest | undefined {
+  const article = Number(address.article);
+  if (
+    selection.kind !== 'date' ||
+    address.annex ||
+    address.article.startsWith('0') ||
+    (address.suffix && address.suffix !== 'bis') ||
+    !Number.isSafeInteger(article) ||
+    article < 1 ||
+    article > 2_147_483_647
+  )
+    return undefined;
+  return {
+    dataGU: act.data_gu,
+    codiceRedazionale: act.codice_redazionale,
+    idArticolo: article,
+    sottoArticolo: address.suffix === 'bis' ? 2 : 1,
+    sottoArticolo1: 0,
+    dataVigenza: selection.as_of,
+  };
+}
+
+/** An official reference retains the exact article and original or dated selector. */
+export function provisionUrl(
+  act: VerifiedActIdentity,
+  address: ProvisionAddress,
+  date: DateSelection,
+): string | undefined {
+  return act.urn ? normattivaUrnUrl(articleUrn(act.urn, address, date)) : undefined;
+}
+
+/** Read the uniquely verified requested article and retain only its evidenced validity. */
+export async function readProvisionArticle(
+  act: VerifiedActIdentity,
+  address: ProvisionAddress,
+  selection: DateSelection,
+  today: ISODate,
+  exactPublication: boolean,
+  signal: AbortSignal,
+): Promise<ArticleRead> {
+  const key = JSON.stringify([
+    actCoordinatesKey(act),
+    address.annex,
+    address.article,
+    address.suffix,
+    selection,
+  ]);
+  const cached = readCache(key);
+  if (cached) return cached;
+  const urn = act.urn && articleUrn(act.urn, address, selection);
+  const coordinates = coordinatesRequest(act, address, selection);
+  const useCoordinates =
+    !!coordinates &&
+    (!urn || (exactPublication && selection.kind === 'date' && selection.as_of === today));
+  const client = getNormattivaClient();
+  let result: NormattivaDetailResult;
+  if (useCoordinates && coordinates) result = await client.detailCoordinates(coordinates, signal);
+  else if (urn) result = await client.detailUrn({ urn }, signal);
+  else return { status: 'unsupported_address' };
+  signal.throwIfAborted();
+  if (result.status === 'upstream_refused') {
+    return {
+      status: 'upstream_refused',
+      ...(result.retryAfterSeconds !== undefined && {
+        retry_after_seconds: result.retryAfterSeconds,
+      }),
+    };
+  }
+  if (result.status === 'not_found') {
+    if (result.reason === 'article_absent') return { status: 'article_absent' };
+    throw invalidArticle(
+      'Normattiva did not recognize the verified publication when reading its article.',
+    );
+  }
+  let detail: NormattivaDetailAct;
+  if (result.status === 'ambiguous') {
+    const exact = result.candidates.filter(
+      (candidate) => candidate.codiceRedazionale && publicationMatches(candidate, act),
+    );
+    if (exact.length === 1 && exact[0]) {
+      detail = exact[0];
+    } else {
+      const candidates = result.candidates.flatMap((candidate) => {
+        if (!candidate.codiceRedazionale) return [];
+        const identity = actFromDetail(candidate);
+        return identity.codice_redazionale && identity.data_gu
+          ? [
+              {
+                ...identity,
+                codice_redazionale: identity.codice_redazionale,
+                data_gu: identity.data_gu,
+              },
+            ]
+          : [];
+      });
+      if (candidates.length > 1) {
+        const distinct = [
+          ...new Map(
+            candidates.map((candidate) => [actCoordinatesKey(candidate), candidate]),
+          ).values(),
+        ];
+        if (distinct.length < 2)
+          throw invalidArticle('Normattiva returned duplicate publication candidates.');
+        return { status: 'ambiguous', candidates: distinct };
+      } else {
+        throw invalidArticle(
+          'Normattiva did not provide exact coordinates for its publication candidates.',
+        );
+      }
+    }
+  } else {
+    detail = result.act;
+  }
+  if (!publicationMatches(detail, act))
+    throw invalidArticle('Normattiva returned an article for a different publication.');
+  if (!useCoordinates && !detail.codiceRedazionale) {
+    const candidates = await sameDayPublications(act, signal);
+    if (candidates.length > 1) return { status: 'ambiguous', candidates };
+    if (
+      candidates.length !== 1 ||
+      !candidates.some((candidate) => actCoordinatesKey(candidate) === actCoordinatesKey(act))
+    ) {
+      throw invalidArticle(
+        'Normattiva did not uniquely identify the publication of its URN response.',
+      );
+    }
+  }
+  if (!detail.articoloHtml?.trim()) return { status: 'unsupported_address' };
+  const validity = validityOf(detail);
+  if (selection.kind === 'date') {
+    const { valid_from, valid_to } = validity;
+    if (
+      (valid_from && selection.as_of < valid_from) ||
+      (valid_to && selection.as_of > valid_to) ||
+      (useCoordinates && (!valid_from || valid_to === undefined))
+    ) {
+      return { status: 'unsupported_address' };
+    }
+  }
+  const tree = parseArticleHtml(detail.articoloHtml);
+  const selector = {
+    article: address.article,
+    ...(address.suffix && { suffix: address.suffix }),
+    ...(address.annex && { annex: address.annex }),
+  };
+  if (selectProvision(tree, selector, { articleResponse: true }).status !== 'found') {
+    throw invalidArticle('Normattiva HTML does not identify the requested article.');
+  }
+  const article: Article = { status: 'article', tree, validity };
+  const historical = selection.kind === 'original' || selection.as_of < today;
+  cacheArticle(key, article, detail.articoloHtml.length, historical ? 3_600_000 : 120_000);
+  return article;
+}

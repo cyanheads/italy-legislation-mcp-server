@@ -39,7 +39,7 @@ The live contract was verified across November 29–December 2, 2026 (Europe/Rom
 | --- | --- | --- |
 | `query`, `title_words` | nonempty strings | `testoRicerca`, `titoloRicerca`; simple query alone uses `ricerca/semplice`, structured filters or title use `ricerca/avanzata` |
 | `type`, `number` | vocabulary code or name, positive act number | canonical `denominazioneAtto`, `numeroProvvedimento` |
-| `year`, `month`, `day` | calendar components | `annoProvvedimento`, `mese`, `giorno`; validate combinations |
+| `year`, `month`, `day` | calendar components | `annoProvvedimento`, `meseProvvedimento`, `giornoProvvedimento`; validate combinations. The unsuffixed month and day fields are silently ignored. |
 | `enacted_from`, `enacted_to` | ISO days | `dataInizioEmanazione`, `dataFineEmanazione` |
 | `published_from`, `published_to` | ISO days | `dataInizioPubProvvedimento`, `dataFinePubProvvedimento` |
 | `in_force_on`, `status` | ISO day, unamended/amended/repealed | `vigenza`, `classeProvvedimento` (strings 1/2/3) |

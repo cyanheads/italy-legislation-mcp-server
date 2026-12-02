@@ -117,7 +117,7 @@ export async function trackChanges(
         throw serializationError('A changed act lacked its modification date.', {
           reason: 'unexpected_upstream_response',
         });
-      const key = actCoordinatesKey(act) + '/' + last_modified;
+      const key = `${actCoordinatesKey(act)}/${last_modified}`;
       const entry = entries.get(key) ?? { act, last_modified, codes: new Set<string>() };
       for (const code of row.ultimiAttiModificanti?.split(/\s+/) ?? [])
         if (code) entry.codes.add(code);
@@ -128,7 +128,7 @@ export async function trackChanges(
   try {
     for (let start = from; start <= to; ) {
       const year = start.slice(0, 4);
-      const end = to.startsWith(year) ? to : year + '-12-31';
+      const end = to.startsWith(year) ? to : `${year}-12-31`;
       await read(start, end);
       if (end === to) break;
       start = dayAfter(end, 1);

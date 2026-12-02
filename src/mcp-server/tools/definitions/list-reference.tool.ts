@@ -4,7 +4,6 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { SOURCE, sourceSchema } from '../../../domain/contracts.js';
 import { ACT_TYPES, CODE_ALIASES } from '../../../domain/reference.js';
 import { getNormattivaClient } from '../../../services/normattiva/normattiva-client.js';
-import type { NormattivaCollection } from '../../../services/normattiva/normattiva-dto.js';
 
 const topics = z.enum([
   'all',
@@ -49,14 +48,12 @@ const codeAlias = z
     annex: z.int().optional().describe('Annex number if the code is an attachment.'),
   })
   .describe('One code abbreviation and its enacting act locator.');
-let cache: { expires: number; rows: NormattivaCollection[] } | undefined;
+let cache: { expires: number; collections: z.infer<typeof collection>[] } | undefined;
 async function collections(signal: AbortSignal) {
-  if (!cache || Date.now() >= cache.expires) {
-    const rows = await getNormattivaClient().collections(signal);
-    cache = { expires: Date.now() + 86_400_000, rows };
-  }
+  if (cache && Date.now() < cache.expires) return cache.collections;
+  const rows = await getNormattivaClient().collections(signal);
   const groups = new Map<string, z.infer<typeof variant>[]>();
-  for (const row of cache.rows) {
+  for (const row of rows) {
     const variants = groups.get(row.nomeCollezione) ?? [];
     variants.push({
       mode: row.formatoCollezione,
@@ -66,7 +63,9 @@ async function collections(signal: AbortSignal) {
     });
     groups.set(row.nomeCollezione, variants);
   }
-  return Array.from(groups, ([name, variants]) => ({ name, variants }));
+  const grouped = Array.from(groups, ([name, variants]) => ({ name, variants }));
+  cache = { expires: Date.now() + 86_400_000, collections: grouped };
+  return grouped;
 }
 export const listReferenceTool = tool('italylaw_list_reference', {
   description:

@@ -12,7 +12,10 @@ const facetList = z.array(
   z
     .object({
       code: z.string().describe('Normattiva category code.'),
-      label: z.string().describe('Display label for the category.'),
+      label: z
+        .string()
+        .optional()
+        .describe('Display label when supplied or known for this act type.'),
       count: z.int().nonnegative().optional().describe('Matching act count when supplied.'),
     })
     .describe('One category in the search breakdown.'),

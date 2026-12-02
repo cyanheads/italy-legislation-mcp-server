@@ -86,7 +86,7 @@ export type NormattivaSearchRow = z.infer<typeof searchRowSchema>;
 
 const facetSchema = z.object({
   codice: z.string(),
-  descrizione: z.string(),
+  descrizione: optionalText,
   valore: z.number().int().nonnegative().nullish(),
 });
 
@@ -176,7 +176,6 @@ export type NormattivaCollection = z.infer<typeof collectionSchema>;
 export const exportStatusSchema = z.object({
   stato: z.literal([0, 1, 2, 3, 4, 5, 6]),
   percentuale: z.number().min(0).max(100).nullish(),
-  descrizioneErrore: optionalText,
 });
 
 /** Error envelope used to classify known provider codes without exposing messages. */

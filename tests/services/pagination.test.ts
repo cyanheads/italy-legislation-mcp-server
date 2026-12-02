@@ -6,10 +6,10 @@ import { searchActsTool } from '@/mcp-server/tools/definitions/search-acts.tool.
 import { trackChangesTool } from '@/mcp-server/tools/definitions/track-changes.tool.js';
 
 const row = (number: number) => ({
-  codiceRedazionale: '00G' + String(number).padStart(5, '0'),
+  codiceRedazionale: `00G${String(number).padStart(5, '0')}`,
   dataGU: '2000-01-05',
   denominazioneAtto: 'LEGGE',
-  descrizioneAtto: 'LEGGE 1 gennaio 2000, n. ' + number,
+  descrizioneAtto: `LEGGE 1 gennaio 2000, n. ${number}`,
   dataEmanazione: '2000-01-01',
 });
 const range = { from: '2024-03-31', to: '2024-03-31' };
@@ -24,7 +24,7 @@ const simplePath = '/ricerca/semplice';
 const exchanges: { path: string; response: Response; request?: object }[] = [];
 const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
   const exchange = exchanges.shift();
-  if (!exchange) throw new Error('Unexpected upstream request ' + String(url));
+  if (!exchange) throw new Error(`Unexpected upstream request ${String(url)}`);
   expect(new URL(String(url)).pathname.endsWith(exchange.path)).toBe(true);
   if (exchange.request) expect(JSON.parse(String(init?.body))).toMatchObject(exchange.request);
   return exchange.response;
@@ -94,6 +94,44 @@ function invalidSearchPage(result: Result) {
     'Retry the search',
   );
 }
+
+it('keeps acts and facet counts when Normattiva omits category descriptions', async () => {
+  exchanges.push({
+    path: simplePath,
+    request: { testoRicerca: 'legge', paginazione: { numeroElementiPerPagina: 25 } },
+    response: Response.json({
+      listaAtti: Array.from({ length: 25 }, (_, index) => row(index + 1)),
+      numeroAttiTrovati: 900,
+      paginaCorrente: 1,
+      numeroElementiPerPagina: 0,
+      facetMap: {
+        codice_tipo_provvedimento: [
+          { codice: 'PCM_DPC', descrizione: null, valore: 313 },
+          { codice: 'UNKNOWN_TYPE', valore: 0 },
+          { codice: 'PLE', descrizione: 'Legge', valore: 587 },
+        ],
+        anno_provvedimento: [{ codice: '2024', descrizione: null }],
+        descrizione_emettitore: [{ codice: 'PCM', descrizione: null, valore: 8 }],
+      },
+    }),
+  });
+  const result = await run(runToolContract(searchActsTool, { query: 'legge', limit: 25 }));
+  success(result, {
+    total: 900,
+    next_offset: 25,
+  });
+  const output = searchActsTool.output.parse(result.structuredContent);
+  expect(output.acts).toHaveLength(25);
+  expect(output.facets).toEqual({
+    type: [
+      { code: 'PCM_DPC', label: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI', count: 313 },
+      { code: 'UNKNOWN_TYPE', count: 0 },
+      { code: 'PLE', label: 'Legge', count: 587 },
+    ],
+    year: [{ code: '2024' }],
+    issuer: [{ code: 'PCM', count: 8 }],
+  });
+});
 
 it('rejects a short aligned page instead of skipping into the next page', async () => {
   page(simplePath, [row(1)], 4, 1);

@@ -148,6 +148,35 @@ describe('Akoma Ntoso', () => {
 });
 
 describe('article HTML', () => {
+  const articleHeader = '<div class="article-num-akn">Art. 1</div>';
+  const invalidArticle = expect.objectContaining({
+    data: expect.objectContaining({ reason: 'unexpected_upstream_response' }),
+  });
+
+  it('preserves a complete article at the byte limit and refuses markup beyond it', () => {
+    const limit = 4 * 1024 * 1024;
+    const text = 'è'.repeat(Math.floor((limit - articleHeader.length) / 2));
+    expect(renderLegalText(parseArticleHtml(articleHeader + text))).toBe(`Art. 1\n\n${text}`);
+    expect(() => parseArticleHtml(`${articleHeader}${text}è`)).toThrow(invalidArticle);
+  });
+
+  it('bounds deeply nested article markup before converting it', () => {
+    const nested = (depth: number) =>
+      `${articleHeader}${'<span>'.repeat(depth)}Testo.${'</span>'.repeat(depth)}`;
+    expect(renderLegalText(parseArticleHtml(nested(255)))).toBe('Art. 1\n\nTesto.');
+    expect(() => parseArticleHtml(nested(256))).toThrow(invalidArticle);
+  });
+
+  it('bounds article tree size without clipping legal text', () => {
+    const note = '<!-- nota editoriale -->';
+    expect(renderLegalText(parseArticleHtml(`${articleHeader}${note.repeat(49_997)}Testo.`))).toBe(
+      'Art. 1\n\nTesto.',
+    );
+    expect(() => parseArticleHtml(`${articleHeader}${note.repeat(49_998)}Testo.`)).toThrow(
+      invalidArticle,
+    );
+  });
+
   it('keeps preamble, printed labels, and mixed inline text with nested letters', () => {
     const tree = parseArticleHtml(`<div class="bodyTesto">
       <div class="preamble-title-akn">Preambolo</div><p>Visto il testo.</p><span class="preamble-end-akn"></span>

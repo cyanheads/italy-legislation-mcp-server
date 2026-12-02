@@ -11,6 +11,35 @@ import { type LegalNode, legalLabel } from './legal-text.js';
 type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
 type Element = DefaultTreeAdapterTypes.Element;
 
+const maxHtmlBytes = 4 * 1024 * 1024;
+const maxHtmlDepth = 256;
+const maxHtmlNodes = 50_000;
+
+function invalidArticle(message: string): McpError {
+  return new McpError(JsonRpcErrorCode.SerializationError, message, {
+    reason: 'unexpected_upstream_response',
+  });
+}
+
+function validateTree(nodes: HtmlNode[]): void {
+  const pending = [{ nodes, depth: 1 }];
+  let count = nodes.length;
+  while (pending.length) {
+    const scope = pending.pop();
+    if (!scope) break;
+    if (scope.depth > maxHtmlDepth || count > maxHtmlNodes) {
+      throw invalidArticle('Normattiva article markup exceeds the supported structure limits.');
+    }
+    for (const node of scope.nodes) {
+      if (!isElement(node)) continue;
+      const content = 'content' in node ? node.content.childNodes : node.childNodes;
+      if (!content.length) continue;
+      count += content.length;
+      pending.push({ nodes: content, depth: scope.depth + 1 });
+    }
+  }
+}
+
 function isElement(node: HtmlNode): node is Element {
   return 'tagName' in node;
 }
@@ -200,10 +229,15 @@ function* htmlFlow(nodes: HtmlNode[]): Generator<HtmlNode> {
 
 /** Parse the article fragment, with preamble and any plain attachment represented separately. */
 export function parseArticleHtml(html: string): LegalNode {
+  if (Buffer.byteLength(html, 'utf8') > maxHtmlBytes) {
+    throw invalidArticle('Normattiva article markup exceeds the supported size.');
+  }
+  const { childNodes } = parseFragment(html);
+  validateTree(childNodes);
   const tree: LegalNode = { kind: 'document', label: '', children: [] };
   let section = tree;
   let hasArticle = false;
-  for (const node of htmlFlow(parseFragment(html).childNodes)) {
+  for (const node of htmlFlow(childNodes)) {
     if (isElement(node)) {
       const id = idOf(node);
       if (hasClass(node, 'article-num-akn') && legalLabel('article', textOf(node))) {
@@ -262,13 +296,7 @@ export function parseArticleHtml(html: string): LegalNode {
     !hasArticle &&
     !tree.children.some((node) => typeof node !== 'string' && node.kind === 'preamble')
   ) {
-    throw new McpError(
-      JsonRpcErrorCode.SerializationError,
-      'Normattiva returned unrecognized article HTML.',
-      {
-        reason: 'unexpected_upstream_response',
-      },
-    );
+    throw invalidArticle('Normattiva returned unrecognized article HTML.');
   }
   return tree;
 }

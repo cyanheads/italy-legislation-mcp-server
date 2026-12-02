@@ -379,7 +379,7 @@ describe('MCP provision contract', () => {
     <div class="art-lettera-div-akn"><span class="lettera-num-akn">a)</span> ((Nuovo)) <a href="/fonte">rinvio</a>.</div></div>
     <div class="art-comma-div-akn"><span class="comma-num-akn">2.</span> Seconda.</div>`;
 
-  function article(date: string, sparse = false, label = '01') {
+  function article(date: string, sparse = false, label = '01', markup = html) {
     const identity = sparse
       ? {}
       : {
@@ -396,7 +396,7 @@ describe('MCP provision contract', () => {
           atto: {
             ...identity,
             titolo: 'Testo',
-            articoloHtml: html.replace('Art. 01', `Art. ${label}`),
+            articoloHtml: markup.replace('Art. 01', `Art. ${label}`),
             codiceRedazionale: '000G0001',
             dataGU: '2000-01-05',
             articoloDataInizioVigenza: '20240101',
@@ -443,6 +443,33 @@ describe('MCP provision contract', () => {
       ],
       unprocessed: [],
     });
+  });
+
+  it('returns the article recovery contract when markup exceeds structural limits', async () => {
+    discovery();
+    article(
+      '2024-07-10',
+      false,
+      '01',
+      '<div class="article-num-akn">Art. 01</div>' +
+        '<span>'.repeat(256) +
+        'Testo.' +
+        '</span>'.repeat(256),
+    );
+    const result = await advance(
+      runToolContract(getProvisionTool, {
+        act: coordinates,
+        as_of: '2024-07-10',
+        provisions: ['01'],
+      }),
+    );
+    failure(
+      result,
+      JsonRpcErrorCode.SerializationError,
+      'unexpected_upstream_response',
+      'official act link',
+    );
+    expect(text(result)).toContain('supported structure limits');
   });
 
   it('returns a local outline and preserves exact selectors beyond the call cap', async () => {
@@ -821,13 +848,19 @@ describe('MCP act and lifecycle contracts', () => {
 
   it('renders a terminal provider failure with its reason and recovery', async () => {
     discovery();
+    const diagnostic = 'Tentativo terminato durante la preparazione';
     exchanges.push(
       ['/ricerca-asincrona/nuova-ricerca', new Response(providerToken, { status: 202 })],
-      ['/ricerca-asincrona/conferma-ricerca', Response.json({ stato: 4 })],
+      [
+        '/ricerca-asincrona/conferma-ricerca',
+        Response.json({ stato: 4, descrizioneErrore: diagnostic }),
+      ],
     );
     const result = await advance(runToolContract(listVersionsTool, { act: coordinates }));
     failure(result, JsonRpcErrorCode.ServiceUnavailable, 'export_failed', 'italylaw_get_act');
     expect(text(result)).not.toContain(providerToken);
+    expect(text(result)).not.toContain(diagnostic);
+    expect(JSON.stringify(result.structuredContent)).not.toContain(diagnostic);
   });
 
   it('requires archive membership for the exact publication', async () => {
@@ -884,7 +917,8 @@ describe('MCP act and lifecycle contracts', () => {
         { token: providerToken },
       ],
     );
-    const context = { tenantId: 'archive-reader' };
+    const auth = { clientId: 'fixtures', sub: 'reader', scopes: [], tenantId: 'archive-reader' };
+    const context = { tenantId: 'archive-reader', auth };
     const first = success(
       await advance(
         runToolContract(getActTool, { act: coordinates, wait_seconds: 0 }, { context }),
@@ -902,7 +936,7 @@ describe('MCP act and lifecycle contracts', () => {
     const wrongTenant = await runToolContract(
       listVersionsTool,
       { job_token: job },
-      { context: { tenantId: 'other-reader' } },
+      { context: { tenantId: 'other-reader', auth: { ...auth, tenantId: 'other-reader' } } },
     );
     failure(
       wrongTenant,

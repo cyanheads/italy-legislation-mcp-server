@@ -393,7 +393,7 @@ async function readExportStatus(
       case 3:
         throw invalidResponse(); // Ready status is established by the validated 303 redirect.
       case 4:
-        throw failedExport(status.descrizioneErrore);
+        throw failedExport();
       case 5:
         return busy(response);
     }
@@ -416,16 +416,10 @@ function expiredJob() {
   });
 }
 
-function failedExport(description?: string | null) {
-  // The provider may place debug paths, links, or request data in this field.
-  const safeDescription = description?.trim().slice(0, 160);
+function failedExport() {
   return serviceUnavailable('Normattiva failed to prepare the export.', {
     reason: 'export_failed',
     ...noRetry,
-    ...(safeDescription &&
-      /^[\p{L} ,.?!’'-]+$/u.test(safeDescription) && {
-        upstream_description: safeDescription,
-      }),
   });
 }
 

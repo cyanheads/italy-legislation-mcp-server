@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { extractEuReferences } from '../../domain/celex.js';
 import { isoDateSchema, SOURCE, type VerifiedActIdentity } from '../../domain/contracts.js';
 import {
+  ACT_TYPES,
   actCoordinatesKey,
   findActType,
   normattivaEli,
@@ -70,16 +71,12 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
   const enacted = isoDateSchema.safeParse(components ?? row.dataEmanazione?.slice(0, 10));
   const urn =
     entry?.urn_token && enacted.success && (number || entry.code === 'COS')
-      ? 'urn:nir:stato:' +
-        entry.urn_token +
-        ':' +
-        enacted.data +
-        (number && entry.code !== 'COS' ? ';' + number : '')
+      ? `urn:nir:stato:${entry.urn_token}:${enacted.data}${number && entry.code !== 'COS' ? `;${number}` : ''}`
       : undefined;
   let title = row.titoloAtto?.trim();
   if (title?.startsWith('[') && title.endsWith(']')) title = title.slice(1, -1);
   title = title?.replace(/\s+/g, ' ').trim();
-  const tail = '(' + coordinates.codice_redazionale + ')';
+  const tail = `(${coordinates.codice_redazionale})`;
   if (title?.endsWith(tail)) title = title.slice(0, -tail.length).trimEnd();
   const eli = normattivaEli(coordinates);
   return {
@@ -100,8 +97,7 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
 
 /** Read the exact requested window, including offsets that straddle API pages. */
 export async function searchActs(input: z.output<typeof searchInput>, signal: AbortSignal) {
-  const { sort, offset, limit: requested, ...raw } = input;
-  const filters = { ...raw };
+  const { sort, offset, limit: requested, ...filters } = input;
   for (const key of ['query', 'title_words', 'type'] as const)
     if (!filters[key]) delete filters[key];
   const limit = Math.min(500, requested),
@@ -134,35 +130,37 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
   if (type && !actType)
     throw validationError('Unknown Italian act type.', { reason: 'unknown_act_type' });
   const api = getNormattivaClient();
+  const orderType: NormattivaAdvancedSearch['orderType'] =
+    sort === 'newest' ? 'recente' : 'vecchio';
+  const simpleQuery = query && Object.keys(filters).length === 1 ? query : undefined;
+  const advancedFilters = {
+    ...(query ? { testoRicerca: query } : {}),
+    ...(title_words ? { titoloRicerca: title_words } : {}),
+    ...(actType ? { denominazioneAtto: actType.label } : {}),
+    ...(number ? { numeroProvvedimento: number } : {}),
+    ...(year ? { annoProvvedimento: year } : {}),
+    ...(month ? { meseProvvedimento: month } : {}),
+    ...(day ? { giornoProvvedimento: day } : {}),
+    ...(enacted_from ? { dataInizioEmanazione: enacted_from } : {}),
+    ...(enacted_to ? { dataFineEmanazione: enacted_to } : {}),
+    ...(published_from ? { dataInizioPubProvvedimento: published_from } : {}),
+    ...(published_to ? { dataFinePubProvvedimento: published_to } : {}),
+    ...(in_force_on ? { vigenza: in_force_on } : {}),
+    ...(status
+      ? {
+          classeProvvedimento: ({ unamended: '1', amended: '2', repealed: '3' } as const)[status],
+        }
+      : {}),
+  } satisfies Omit<NormattivaAdvancedSearch, 'orderType' | 'paginazione' | 'limitaAnniVigenza'>;
   const read = (page: number) => {
     const basic = {
-      orderType: sort === 'newest' ? ('recente' as const) : ('vecchio' as const),
+      orderType,
       paginazione: { paginaCorrente: page, numeroElementiPerPagina: limit },
       limitaAnniVigenza: false,
     };
-    if (query && Object.keys(filters).length === 1)
-      return api.simpleSearch({ ...basic, testoRicerca: query }, signal);
-    const request: NormattivaAdvancedSearch = {
-      ...basic,
-      ...(query ? { testoRicerca: query } : {}),
-      ...(title_words ? { titoloRicerca: title_words } : {}),
-      ...(actType ? { denominazioneAtto: actType.label } : {}),
-      ...(number ? { numeroProvvedimento: number } : {}),
-      ...(year ? { annoProvvedimento: year } : {}),
-      ...(month ? { meseProvvedimento: month } : {}),
-      ...(day ? { giornoProvvedimento: day } : {}),
-      ...(enacted_from ? { dataInizioEmanazione: enacted_from } : {}),
-      ...(enacted_to ? { dataFineEmanazione: enacted_to } : {}),
-      ...(published_from ? { dataInizioPubProvvedimento: published_from } : {}),
-      ...(published_to ? { dataFinePubProvvedimento: published_to } : {}),
-      ...(in_force_on ? { vigenza: in_force_on } : {}),
-      ...(status
-        ? {
-            classeProvvedimento: ({ unamended: '1', amended: '2', repealed: '3' } as const)[status],
-          }
-        : {}),
-    };
-    return api.advancedSearch(request, signal);
+    return simpleQuery
+      ? api.simpleSearch({ ...basic, testoRicerca: simpleQuery }, signal)
+      : api.advancedSearch({ ...basic, ...advancedFilters }, signal);
   };
   const page = Math.floor(offset / limit) + 1,
     first = await read(page);
@@ -200,11 +198,18 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
       notices.push('Retry without the type. Ordinary acts share a number series.');
   }
   const facets = (key: string) =>
-    (first.facetMap?.[key] ?? []).map((f) => ({
-      code: f.codice,
-      label: f.descrizione,
-      ...(f.valore != null ? { count: f.valore } : {}),
-    }));
+    (first.facetMap?.[key] ?? []).map(({ codice, descrizione, valore }) => {
+      const label =
+        descrizione ||
+        (key === 'codice_tipo_provvedimento'
+          ? ACT_TYPES.find((type) => type.code === codice)?.label
+          : undefined);
+      return {
+        code: codice,
+        ...(label && { label }),
+        ...(valore != null && { count: valore }),
+      };
+    });
   return {
     acts: rows.map(actFromRow),
     facets: {

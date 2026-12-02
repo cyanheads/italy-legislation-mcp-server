@@ -13,7 +13,16 @@ function celexNumber(
   postfix: string | undefined,
 ): string | undefined {
   const yearFirst = kind === 'directive' || (prefix?.toUpperCase() === 'UE' && !marker && !postfix);
-  const [year, number] = yearFirst ? [first, second] : [second, first];
+  const [citedYear, number] = yearFirst ? [first, second] : [second, first];
+  // The legacy directive form YY/serial/CE or CEE identifies a twentieth-century year.
+  const year =
+    kind === 'directive' &&
+    !prefix &&
+    !marker &&
+    /^(?:CE|CEE)$/i.test(postfix ?? '') &&
+    /^(?:5[89]|[6-9]\d)$/.test(citedYear)
+      ? `19${citedYear}`
+      : citedYear;
   if (!/^(19[5-9]\d|20\d\d)$/.test(year) || !/^\d{1,4}$/.test(number) || Number(number) === 0)
     return undefined;
   return `3${year}${kind === 'directive' ? 'L' : 'R'}${number.padStart(4, '0')}`;

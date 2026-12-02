@@ -4,12 +4,32 @@
   "version": "0.1.0",
   "description": "Search Italian state legislation, read articles by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
-  "homepage": "https://github.com/cyanheads/italy-legislation-mcp-server",
+  "homepage": "https://github.com/cyanheads/italy-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/italy-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"]
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads",
+    "italy",
+    "legislation",
+    "legal-research",
+    "normattiva",
+    "gazzetta-ufficiale",
+    "akoma-ntoso",
+    "urn-nir",
+    "eli",
+    "celex"
+  ]
 }

@@ -3,8 +3,14 @@
 # Anchor every path with a leading "/": an unanchored name also strips the
 # same name inside node_modules/. Root skills/ ships on purpose — it holds the
 # skills this server publishes to installing agents.
-.env*
-.mcpregistry_*
+/.env*
+/.mcpregistry_*
+/.DS_Store
+/.tsbuildinfo
+/dist/*.mcpb
+/CHANGELOG.md
+/server.json
+/bunfig.toml
 /.claude/
 /.agents/
 /framework-skills/
@@ -31,7 +37,6 @@
 /.gitattributes
 /devcheck.config.json
 /bun.lock
-/bunfig.toml
 /wrangler.toml
 /biome.json
 /tsconfig*.json

@@ -230,6 +230,62 @@ function* htmlFlow(nodes: HtmlNode[]): Generator<HtmlNode> {
   }
 }
 
+/** Recognize a publication's annex index and distinguish its titles from legal article text. */
+export function isAttachmentIndex(tree: LegalNode, annex: number): boolean {
+  const firstTitle = tree.children.findIndex((child) => typeof child !== 'string');
+  if (firstTitle < 0) return false;
+  const lines = tree.children
+    .slice(0, firstTitle)
+    .join('')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const summary = lines.indexOf('INDICE SOMMARIO');
+  if (lines[0] !== 'INDICE GENERALE' || summary < 0) return false;
+  const entries = new Map(
+    lines.slice(1, summary).flatMap((line) => {
+      const match = /^allegato\s+(\d+)\s+-\s+(\S.*)/i.exec(line);
+      return match?.[2] ? [[Number(match[1]), match[2]] as const] : [];
+    }),
+  );
+  if (!entries.has(annex) || entries.size < 2) return false;
+  const annexTitles = new Set(entries.values());
+  const indexLine = (line: string, previous?: string) => {
+    const text = line.trim();
+    return (
+      !text ||
+      annexTitles.has(text) ||
+      /^INDICE SISTEMATICO$/.test(text) ||
+      /^ALLEGATO\s+\d+$/.test(text) ||
+      /^LIBRO\s+[A-Z]+$/.test(text) ||
+      /^(?:Titolo|Capo|Sezione)\s+[IVXLCDM]+\s+-\s+\S/i.test(text) ||
+      /^\[Art\.\s+\d\S*\s+-\s+\S/i.test(text) ||
+      (previous !== undefined &&
+        /^LIBRO\s+[A-Z]+$/.test(previous.trim()) &&
+        /^[\p{Lu}\s]+$/u.test(text))
+    );
+  };
+  const indexLines = (text: string) => {
+    const group = text.split('\n').filter((line) => line.trim());
+    return group.every((line, index) => indexLine(line, group[index - 1]));
+  };
+  return (
+    indexLines(lines.slice(summary + 1).join('\n')) &&
+    tree.children
+      .slice(firstTitle)
+      .every(
+        (child) =>
+          (typeof child === 'string' && indexLines(child)) ||
+          (typeof child !== 'string' &&
+            child.kind === 'article' &&
+            !child.heading &&
+            /^art\.\s+\d\S*\s+-\s+\S/i.test(child.label) &&
+            child.children.every((part) => typeof part === 'string') &&
+            indexLines(child.children.join(''))),
+      )
+  );
+}
+
 /** Parse the article fragment, with preamble and any plain attachment represented separately. */
 export function parseArticleHtml(html: string): LegalNode {
   if (Buffer.byteLength(html, 'utf8') > maxHtmlBytes) {

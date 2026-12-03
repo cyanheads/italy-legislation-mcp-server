@@ -76,6 +76,27 @@ describe('Normattiva detail', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects the blank 404 envelope outside a verified article read', async () => {
+    const reject = () => Response.json({ message: '', code: null }, { status: 404 });
+    const { client } = responses(reject(), reject());
+    await expect(client.detailUrn(urn, signal)).rejects.toMatchObject({
+      data: { reason: 'upstream_rejected' },
+    });
+    await expect(
+      client.detailCoordinates(
+        {
+          codiceRedazionale: '000G0001',
+          dataGU: '2000-01-05',
+          idArticolo: 1,
+          sottoArticolo: 1,
+          sottoArticolo1: 0,
+          dataVigenza: '2024-01-01',
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject({ data: { reason: 'upstream_rejected' } });
+  });
+
   it('retries a reset once, refuses URN calls during cooldown, and allows one paced probe', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2024-01-01T00:00:00Z'));

@@ -1,7 +1,7 @@
 /** @fileoverview Obtain and cache verified article detail independently of comma selection. */
 
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
-import { parseArticleHtml } from '../../domain/article-html.js';
+import { isAttachmentIndex, parseArticleHtml } from '../../domain/article-html.js';
 import {
   type ActCoordinates,
   type DateSelection,
@@ -49,7 +49,7 @@ interface Article {
 
 type ArticleRead =
   | Article
-  | { status: 'article_absent' | 'unsupported_address' }
+  | { status: 'article_absent' | 'attachment_index' | 'unsupported_address' }
   | { status: 'unverified_fragment' }
   | { status: 'upstream_refused'; retry_after_seconds?: number }
   | { status: 'ambiguous'; candidates: VerifiedActIdentity[] };
@@ -254,7 +254,7 @@ export async function readProvisionArticle(
   const client = getNormattivaClient();
   let result: NormattivaDetailResult;
   if (useCoordinates) result = await client.detailCoordinates(coordinates, signal);
-  else if (urn) result = await client.detailUrn({ urn }, signal);
+  else if (urn) result = await client.detailUrn({ urn }, signal, { verifiedArticle: true });
   else return { status: 'unsupported_address' };
   signal.throwIfAborted();
   if (result.status === 'upstream_refused') {
@@ -330,6 +330,16 @@ export async function readProvisionArticle(
   }
   if (!detail.articoloHtml?.trim()) return { status: 'unsupported_address' };
   const tree = parseArticleHtml(detail.articoloHtml);
+  if (address.annex !== undefined && isAttachmentIndex(tree, address.annex)) {
+    const { valid_from, valid_to } = validityOf(detail);
+    if (
+      selection.kind === 'date' &&
+      ((valid_from && selection.as_of < valid_from) || (valid_to && selection.as_of > valid_to))
+    ) {
+      throw invalidArticle('Normattiva HTML does not identify the requested article.');
+    }
+    return { status: 'attachment_index' };
+  }
   const selector = {
     article: address.article,
     ...(address.suffix && { suffix: address.suffix }),

@@ -5,6 +5,7 @@
 
 import { notFound, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import {
+  blankArticleMissSchema,
   collectionsSchema,
   detailEnvelopeSchema,
   errorEnvelopeSchema,
@@ -131,8 +132,12 @@ export class NormattivaClient {
     );
   }
 
-  /** Reads an article by complete URN and permits one paced retry after a connection reset. */
-  async detailUrn(input: { urn: string }, signal: AbortSignal): Promise<NormattivaDetailResult> {
+  /** Reads a complete URN, allowing a blank article-miss envelope only for a verified article request. */
+  async detailUrn(
+    input: { urn: string },
+    signal: AbortSignal,
+    { verifiedArticle = false }: { verifiedArticle?: boolean } = {},
+  ): Promise<NormattivaDetailResult> {
     signal.throwIfAborted();
     let probing = false;
     let resets = 0;
@@ -145,7 +150,7 @@ export class NormattivaClient {
           return await this.request(
             urnPath,
             attemptSignal,
-            readDetail,
+            (response, bodySignal) => readDetail(response, bodySignal, verifiedArticle),
             { method: 'POST', body: input },
             () => {
               if (this.urnRetryAt > Date.now() || (this.urnProbe && !probing)) throw refuse();
@@ -315,6 +320,7 @@ function headers(json = false): Record<string, string> {
 async function readDetail(
   response: Response,
   signal: AbortSignal,
+  verifiedArticle = false,
 ): Promise<NormattivaDetailResult> {
   if (response.status !== 200 && response.status !== 404) throw httpFailure(response);
   const json = await readJson(
@@ -326,6 +332,7 @@ async function readDetail(
   if (response.status === 404) {
     const diagnostic = envelope.message?.trim() || envelope.data?.message?.trim() || '';
     if (
+      (verifiedArticle && blankArticleMissSchema.safeParse(json).success) ||
       /^nessun articolo trovato[.!]?$/i.test(diagnostic) ||
       /\bdataPubblicazioneGazzetta:.*\bcodiceRedazionale:.*\bidArticolo:/s.test(diagnostic)
     ) {

@@ -142,6 +142,14 @@ async function readOne(
       ) {
         return fromCurrentExport(true) ?? fragmentUnavailable;
       }
+      if (rendered.status === 'unsupported_address') {
+        return {
+          ...rendered,
+          ...link,
+          guidance:
+            'No addressable comma labels could be verified. To read the whole article, retry italylaw_get_provision with the same article and version, omit the comma and letter selectors, and leave outline off.',
+        };
+      }
       if (rendered.status !== 'found') return rendered;
       const { valid_from } = result.validity;
       return {
@@ -153,6 +161,14 @@ async function readOne(
     }
     case 'article_absent':
       return { status: 'not_found', address, reason: 'article_absent', guidance: articleAbsent };
+    case 'attachment_index':
+      return {
+        status: 'unsupported_address',
+        address,
+        ...link,
+        guidance:
+          'Normattiva returned the attachment index for this article. Open the official Normattiva reference for the requested version.',
+      };
     case 'ambiguous':
       return {
         status: 'ambiguous',

@@ -153,6 +153,12 @@ export const detailEnvelopeSchema = z.object({
     .nullish(),
 });
 
+/** Exact blank body returned for a missing article on the URN detail route. */
+export const blankArticleMissSchema = z.strictObject({
+  message: z.literal(''),
+  code: z.null(),
+});
+
 /** A verified detail, ambiguity, recognized miss or URN transport refusal. */
 export type NormattivaDetailResult =
   | { status: 'found'; act: NormattivaDetailAct & { articoloHtml: string } }

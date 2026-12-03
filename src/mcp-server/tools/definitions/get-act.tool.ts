@@ -134,8 +134,10 @@ export const getActTool = tool('italylaw_get_act', {
       reason: 'export_failed',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'Normattiva could not prepare or confirm the export.',
-      recovery: 'Retry italylaw_get_act or italylaw_list_versions with the same act identifier.',
+      recovery:
+        'Wait for the suggested delay, then restart italylaw_get_act or italylaw_list_versions with the act identifier. Use italylaw_get_provision to read specific articles.',
       thrownBy: 'service',
+      retryable: true,
     },
     {
       reason: 'export_identity_mismatch',

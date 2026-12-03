@@ -308,6 +308,14 @@ async function advance(
       throw error;
     }
     job.state = { phase: 'failed' };
+    // The provider job is terminal. Only a fresh export by act identifier can be retried.
+    if (error instanceof McpError && error.data?.reason === 'export_failed') {
+      throw serviceUnavailable(
+        error.message,
+        { reason: 'export_failed', retryable: true, retryAfter: pollSeconds },
+        { cause: error },
+      );
+    }
     if (deadline.aborted)
       throw serviceUnavailable(
         'Normattiva did not provide an export token before the call deadline.',

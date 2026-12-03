@@ -48,7 +48,9 @@ export const searchActsTool = tool('italylaw_search_acts', {
     next_offset: z.int().optional().describe('Pass this offset to read the next page.'),
     notices: z
       .array(z.string())
-      .describe('Matching behavior, date semantics, limit adjustments, or zero-result guidance.'),
+      .describe(
+        'Ignored blank filters, matching behavior, date semantics, limit adjustments, or zero-result guidance.',
+      ),
     source: sourceSchema.describe('Normattiva attribution and usage notice.'),
   }),
   errors: [

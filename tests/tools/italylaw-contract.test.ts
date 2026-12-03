@@ -214,7 +214,7 @@ describe('MCP discovery contracts', () => {
       page([]),
       {
         testoRicerca: 'impossibile',
-        paginazione: { paginaCorrente: 1, numeroElementiPerPagina: 500 },
+        paginazione: { paginaCorrente: 1, numeroElementiPerPagina: 150 },
       },
     ]);
     const result = success(
@@ -861,9 +861,44 @@ describe('MCP act and lifecycle contracts', () => {
     );
     const result = await advance(runToolContract(listVersionsTool, { act: coordinates }));
     failure(result, JsonRpcErrorCode.ServiceUnavailable, 'export_failed', 'italylaw_get_act');
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { retryable: true, retryAfter: 3 } },
+    });
+    expect(text(result)).toContain('italylaw_get_provision');
     expect(text(result)).not.toContain(providerToken);
     expect(text(result)).not.toContain(diagnostic);
     expect(JSON.stringify(result.structuredContent)).not.toContain(diagnostic);
+  });
+
+  it('retires a failed export token and recommends starting a fresh job by act', async () => {
+    discovery();
+    exchanges.push(
+      ['/ricerca-asincrona/nuova-ricerca', new Response(providerToken, { status: 202 })],
+      ['/ricerca-asincrona/conferma-ricerca', Response.json({ stato: 2 })],
+    );
+    const pending = success(
+      await advance(runToolContract(getActTool, { act: coordinates, wait_seconds: 0 })),
+    );
+    if (!('job_token' in pending) || typeof pending.job_token !== 'string') {
+      throw new Error('Expected a continuation token.');
+    }
+    const resume = { job_token: pending.job_token };
+    exchanges.push([
+      `/ricerca-asincrona/check-status/${providerToken}`,
+      Response.json({ stato: 4 }),
+    ]);
+    const failed = await advance(runToolContract(getActTool, resume));
+    failure(failed, JsonRpcErrorCode.ServiceUnavailable, 'export_failed', 'act identifier');
+    expect(failed.structuredContent).toMatchObject({
+      error: { data: { retryable: true, retryAfter: 3 } },
+    });
+    expect(text(failed)).toContain('italylaw_get_provision');
+    failure(
+      await runToolContract(getActTool, resume),
+      JsonRpcErrorCode.NotFound,
+      'expired_export_job',
+    );
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('requires archive membership for the exact publication', async () => {

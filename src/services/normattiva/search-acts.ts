@@ -1,5 +1,9 @@
 /** @fileoverview Search and identify Normattiva acts by verified publication coordinates. */
-import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  serializationError,
+  serviceUnavailable,
+  validationError,
+} from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
 import { extractEuReferences } from '../../domain/celex.js';
 import { isoDateSchema, SOURCE, type VerifiedActIdentity } from '../../domain/contracts.js';
@@ -15,13 +19,10 @@ import {
   normattivaUrnUrl,
 } from '../../domain/reference.js';
 import { getNormattivaClient } from './normattiva-client.js';
-import type {
-  NormattivaAdvancedSearch,
-  NormattivaSearchPage,
-  NormattivaSearchRow,
-} from './normattiva-dto.js';
+import type { NormattivaAdvancedSearch, NormattivaSearchRow } from './normattiva-dto.js';
 
 const optionalText = z.string().trim().optional();
+const simplePageSize = 150;
 const facetCategories = z.enum(['type', 'year', 'issuer']);
 const providerFacetKeys = {
   type: 'codice_tipo_provvedimento',
@@ -127,10 +128,14 @@ export function actFromRow(row: NormattivaSearchRow): VerifiedActIdentity {
 /** Read the exact requested window, including offsets that straddle API pages. */
 export async function searchActs(input: z.output<typeof searchInput>, signal: AbortSignal) {
   const { sort, offset, limit: requested, facets, ...filters } = input;
-  for (const key of ['query', 'title_words', 'type'] as const)
-    if (!filters[key]) delete filters[key];
   const limit = Math.min(500, requested),
     notices: string[] = [];
+  const blanks = (['query', 'title_words', 'type'] as const).filter((key) => filters[key] === '');
+  for (const key of blanks) delete filters[key];
+  if (blanks.length)
+    notices.push(
+      `Ignored blank search filter${blanks.length === 1 ? '' : 's'}: ${blanks.join(', ')}.`,
+    );
   if (requested > limit) notices.push('Normattiva search returns at most 500 acts per page.');
   const {
     query,
@@ -201,34 +206,51 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
         }
       : {}),
   } satisfies Omit<NormattivaAdvancedSearch, 'orderType' | 'paginazione' | 'limitaAnniVigenza'>;
-  const read = (page: number) => {
+  // Normattiva can reject larger simple pages even when the caller's window is valid.
+  const pageSize = simpleQuery ? Math.min(simplePageSize, limit) : limit;
+  const deadline = pageSize < limit ? AbortSignal.timeout(50_000) : undefined;
+  const searchSignal = deadline ? AbortSignal.any([signal, deadline]) : signal;
+  const read = async (page: number) => {
     const basic = {
       orderType,
-      paginazione: { paginaCorrente: page, numeroElementiPerPagina: limit },
+      paginazione: { paginaCorrente: page, numeroElementiPerPagina: pageSize },
       limitaAnniVigenza: false,
     };
-    return simpleQuery
-      ? api.simpleSearch(
-          {
-            ...basic,
-            testoRicerca: simpleQuery,
-            ...((actType || year !== undefined) && { filtriMap }),
-          },
-          signal,
-        )
-      : api.advancedSearch({ ...basic, ...advancedFilters }, signal);
+    try {
+      return await (simpleQuery
+        ? api.simpleSearch(
+            {
+              ...basic,
+              testoRicerca: simpleQuery,
+              ...((actType || year !== undefined) && { filtriMap }),
+            },
+            searchSignal,
+          )
+        : api.advancedSearch({ ...basic, ...advancedFilters }, searchSignal));
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!deadline?.aborted || error !== deadline.reason) throw error;
+      throw serviceUnavailable(
+        'Normattiva did not complete the window before the search deadline.',
+        { reason: 'upstream_unavailable', retryable: true },
+        { cause: error },
+      );
+    }
   };
-  const page = Math.floor(offset / limit) + 1,
-    first = await read(page);
-  const total = first.numeroAttiTrovati,
-    needed = Math.min(limit, Math.max(0, total - offset));
+  const firstPage = Math.floor(offset / pageSize) + 1;
+  const first = await read(firstPage);
+  const total = first.numeroAttiTrovati;
+  const needed = Math.min(limit, Math.max(0, total - offset));
   const seen = new Set<string>();
-  const checkPage = (result: NormattivaSearchPage, pageNumber: number) => {
-    const expectedSize = Math.min(limit, Math.max(0, total - (pageNumber - 1) * limit));
+  const rows: NormattivaSearchRow[] = [];
+  let result = first;
+  for (let page = firstPage; ; page++) {
+    const pageStart = (page - 1) * pageSize;
+    const expectedSize = Math.min(pageSize, Math.max(0, total - pageStart));
     if (
       result.numeroAttiTrovati !== total ||
       result.listaAtti.length !== expectedSize ||
-      (expectedSize > 0 && result.paginaCorrente != null && result.paginaCorrente !== pageNumber)
+      (expectedSize > 0 && result.paginaCorrente != null && result.paginaCorrente !== page)
     )
       throw inconsistentPage();
     for (const row of result.listaAtti) {
@@ -239,17 +261,30 @@ export async function searchActs(input: z.output<typeof searchInput>, signal: Ab
       if (seen.has(key)) throw inconsistentPage();
       seen.add(key);
     }
-  };
-  checkPage(first, page);
-  const start = offset % limit;
-  const rows = first.listaAtti.slice(start, start + needed);
-  if (rows.length < needed) {
-    const second = await read(page + 1);
-    checkPage(second, page + 1);
-    rows.push(...second.listaAtti.slice(0, needed - rows.length));
+    const start = Math.max(0, offset - pageStart);
+    rows.push(...result.listaAtti.slice(start, start + needed - rows.length));
+    if (rows.length >= needed) break;
+    result = await read(page + 1);
   }
   if (!total) {
-    notices.push('Search words are Italian. Try Italian terms or widen the date filters.');
+    const hasDateFilter =
+      year ||
+      month ||
+      day ||
+      enacted_from ||
+      enacted_to ||
+      published_from ||
+      published_to ||
+      in_force_on;
+    if (query || title_words) {
+      notices.push(
+        hasDateFilter
+          ? 'Search words are Italian. Try Italian terms or widen the date filters.'
+          : 'Search words are Italian. Try Italian terms.',
+      );
+    } else if (hasDateFilter) {
+      notices.push('Try widening the date filters.');
+    }
     if (type && number)
       notices.push('Retry without the type. Ordinary acts share a number series.');
   }

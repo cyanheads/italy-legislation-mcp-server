@@ -60,8 +60,8 @@ function page(path: string, rows: object[], total: number, pageNumber?: number, 
 }
 
 type Result = Awaited<ReturnType<typeof runToolContract>>;
-async function run(call: Promise<Result>) {
-  const [result] = await Promise.all([call, vi.advanceTimersByTimeAsync(10_000)]);
+async function run(call: Promise<Result>, advanceMs = 10_000) {
+  const [result] = await Promise.all([call, vi.advanceTimersByTimeAsync(advanceMs)]);
   return result;
 }
 
@@ -95,6 +95,248 @@ function invalidSearchPage(result: Result) {
     'Retry the search',
   );
 }
+
+it('uses one full-size advanced request for an aligned 500-act window', async () => {
+  page(advancedPath, [row(501)], 501, 2, {
+    titoloRicerca: 'direttiva',
+    paginazione: { paginaCorrente: 2, numeroElementiPerPagina: 500 },
+  });
+  const result = await run(
+    runToolContract(searchActsTool, { title_words: 'direttiva', offset: 500, limit: 500 }),
+  );
+  success(result, {
+    acts: [{ codice_redazionale: '00G00501' }],
+    total: 501,
+    offset: 500,
+    limit: 500,
+    notices: [expect.stringContaining('individual words')],
+  });
+  expect(result.structuredContent).not.toHaveProperty('next_offset');
+});
+
+const searchRows = (first: number, count: number) =>
+  Array.from({ length: count }, (_, index) => row(first + index));
+
+function simplePage(pageNumber: number, rows: object[], total: number, echo = pageNumber) {
+  page(simplePath, rows, total, echo, {
+    testoRicerca: 'appalti',
+    orderType: 'vecchio',
+    filtriMap: { codice_tipo_provvedimento: 'PLE', anno_provvedimento: '2000' },
+    paginazione: { paginaCorrente: pageNumber, numeroElementiPerPagina: 150 },
+  });
+}
+
+const largeSearch = {
+  query: 'appalti',
+  type: 'L.',
+  year: 2000,
+  sort: 'oldest',
+  offset: 299,
+  limit: 501,
+} as const;
+
+it('fills a capped 500-act window starting on a later simple page', async () => {
+  for (const number of [2, 3, 4, 5, 6]) {
+    simplePage(number, searchRows((number - 1) * 150 + 1, 150), 900);
+  }
+  const result = await run(runToolContract(searchActsTool, largeSearch), 20_000);
+  success(result, {
+    total: 900,
+    offset: 299,
+    limit: 500,
+    next_offset: 799,
+    sort: 'oldest',
+    filters: { query: 'appalti', type: 'L.', year: 2000 },
+    notices: [expect.stringContaining('500')],
+  });
+  const acts = searchActsTool.output.parse(result.structuredContent).acts;
+  expect(acts.map((act) => act.codice_redazionale)).toEqual(
+    searchRows(300, 500).map((entry) => entry.codiceRedazionale),
+  );
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
+it('stops at the final partial simple page and handles offsets beyond it', async () => {
+  simplePage(2, searchRows(151, 150), 304);
+  simplePage(3, searchRows(301, 4), 304);
+  const result = await run(runToolContract(searchActsTool, { ...largeSearch, limit: 200 }));
+  success(result, {
+    acts: searchRows(300, 5).map((entry) => ({ codice_redazionale: entry.codiceRedazionale })),
+    total: 304,
+    limit: 200,
+    offset: 299,
+    notices: [],
+  });
+  expect(result.structuredContent).not.toHaveProperty('next_offset');
+
+  simplePage(4, [], 304);
+  const beyond = await run(
+    runToolContract(searchActsTool, { ...largeSearch, limit: 200, offset: 450 }),
+  );
+  success(beyond, { acts: [], total: 304, offset: 450, limit: 200, notices: [] });
+  expect(beyond.structuredContent).not.toHaveProperty('next_offset');
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('uses one deadline for a large search and reports a retryable timeout', async () => {
+  const deadline = new AbortController();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    if (ms !== 50_000) return nativeTimeout(ms);
+    setTimeout(() => deadline.abort(new DOMException('Deadline elapsed.', 'TimeoutError')), ms);
+    return deadline.signal;
+  });
+  try {
+    for (const pageNumber of [2, 3, 4]) {
+      fetch.mockImplementationOnce(async (_url, init) => {
+        expect(JSON.parse(String(init?.body)).paginazione).toEqual({
+          paginaCorrente: pageNumber,
+          numeroElementiPerPagina: 150,
+        });
+        const response = await new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          const pending = setTimeout(() => {
+            resolve(
+              Response.json({
+                listaAtti: searchRows((pageNumber - 1) * 150 + 1, 150),
+                numeroAttiTrovati: 900,
+                paginaCorrente: pageNumber,
+              }),
+            );
+          }, 18_000);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(pending);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+        return response;
+      });
+    }
+    const result = await run(runToolContract(searchActsTool, largeSearch), 50_000);
+    failure(result, JsonRpcErrorCode.ServiceUnavailable, 'upstream_unavailable', 'Wait briefly');
+    expect(result.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
+    expect(payloadText(result)).toContain('before the search deadline');
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(timeout.mock.calls.filter(([ms]) => ms === 50_000)).toHaveLength(1);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it.each([
+  { kind: 'short page', count: 149, echo: 4, first: 451, total: 900 },
+  { kind: 'wrong echoed page', count: 150, echo: 3, first: 451, total: 900 },
+  { kind: 'cross-page duplicate', count: 150, echo: 4, first: 450, total: 900 },
+  { kind: 'changed total', count: 150, echo: 4, first: 451, total: 901 },
+])('rejects a late simple page with $kind', async ({ count, echo, first, total }) => {
+  simplePage(2, searchRows(151, 150), 900);
+  simplePage(3, searchRows(301, 150), 900);
+  simplePage(4, searchRows(first, count), total, echo);
+  invalidSearchPage(await run(runToolContract(searchActsTool, largeSearch)));
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('names every ignored blank while preserving supplied metadata', async () => {
+  page(advancedPath, [row(1)], 1, 1, { numeroProvvedimento: 1, annoProvvedimento: 2000 });
+  const result = await run(
+    runToolContract(searchActsTool, {
+      query: ' ',
+      title_words: '',
+      type: '\t',
+      number: 1,
+      year: 2000,
+    }),
+  );
+  success(result, {
+    acts: [{ codice_redazionale: '00G00001' }],
+    filters: { number: 1, year: 2000 },
+    notices: ['Ignored blank search filters: query, title_words, type.'],
+  });
+  expect(searchActsTool.output.parse(result.structuredContent).filters).toEqual({
+    number: 1,
+    year: 2000,
+  });
+});
+
+it('names a blank-only filter and preserves the unfiltered result', async () => {
+  page(advancedPath, [row(1)], 1, 1);
+  const result = await run(runToolContract(searchActsTool, { query: '' }));
+  success(result, {
+    acts: [{ codice_redazionale: '00G00001' }],
+    notices: ['Ignored blank search filter: query.'],
+  });
+  expect(searchActsTool.output.parse(result.structuredContent).filters).toEqual({});
+});
+
+it('gives type recovery on empty metadata searches with blank words', async () => {
+  page(advancedPath, [], 0, 1, {
+    denominazioneAtto: 'DECRETO LEGISLATIVO',
+    numeroProvvedimento: 241,
+    annoProvvedimento: 1990,
+  });
+  const result = await run(
+    runToolContract(searchActsTool, { query: ' ', type: 'PLL', number: 241, year: 1990 }),
+  );
+  success(result, {
+    acts: [],
+    total: 0,
+    notices: [
+      'Ignored blank search filter: query.',
+      'Try widening the date filters.',
+      'Retry without the type. Ordinary acts share a number series.',
+    ],
+  });
+});
+
+it('gives language guidance on a title miss with no date range', async () => {
+  page(advancedPath, [], 0, 1, { titoloRicerca: 'impossibile' });
+  const result = await run(runToolContract(searchActsTool, { title_words: 'impossibile' }));
+  success(result, {
+    total: 0,
+    notices: [
+      expect.stringContaining('individual words'),
+      'Search words are Italian. Try Italian terms.',
+    ],
+  });
+});
+
+it.each([
+  { input: { year: 2000 }, request: { annoProvvedimento: 2000 } },
+  { input: { month: 2 }, request: { meseProvvedimento: 2 } },
+  { input: { day: 28 }, request: { giornoProvvedimento: 28 } },
+  {
+    input: { in_force_on: '2000-01-01' },
+    request: { vigenza: '2000-01-01' },
+    notices: [expect.stringContaining('entered into force')],
+  },
+  {
+    input: { published_from: '2000-01-01' },
+    request: { dataInizioPubProvvedimento: '2000-01-01' },
+  },
+])(
+  'suggests widening the date filters on an empty search with $input',
+  async ({ input, request, notices = [] }) => {
+    page(advancedPath, [], 0, 1, request);
+    const result = await run(runToolContract(searchActsTool, input));
+    success(result, { total: 0, notices: [...notices, 'Try widening the date filters.'] });
+  },
+);
+
+it('preserves combined guidance when a word and date search returns no acts', async () => {
+  page(simplePath, [], 0, 1, {
+    testoRicerca: 'impossibile',
+    filtriMap: { anno_provvedimento: '2000' },
+  });
+  const result = await run(runToolContract(searchActsTool, { query: 'impossibile', year: 2000 }));
+  success(result, {
+    total: 0,
+    notices: ['Search words are Italian. Try Italian terms or widen the date filters.'],
+  });
+});
 
 it('keeps acts and facet counts when Normattiva omits category descriptions', async () => {
   exchanges.push({

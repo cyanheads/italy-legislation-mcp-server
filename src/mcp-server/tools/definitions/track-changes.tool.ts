@@ -2,6 +2,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
+  actRefSchema,
   isoDateSchema,
   sourceSchema,
   verifiedActIdentitySchema,
@@ -33,7 +34,7 @@ const change = z
 export const trackChangesTool = tool('italylaw_track_changes', {
   title: 'Track changes to Italian acts',
   description:
-    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. Use italylaw_list_versions for the lifecycle of a particular act.',
+    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. To find changes reported for one modifier, pass modified_by and start the window at its Gazzetta Ufficiale publication date. Use italylaw_list_versions for the lifecycle of a particular act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.strictObject({
     from: isoDateSchema
@@ -42,6 +43,9 @@ export const trackChangesTool = tool('italylaw_track_changes', {
     to: isoDateSchema
       .optional()
       .describe('Last change date, inclusive. Supply together with from.'),
+    modified_by: actRefSchema
+      .optional()
+      .describe('Act reference for the modifying publication reported by Normattiva.'),
     limit: z
       .int()
       .positive()
@@ -52,8 +56,11 @@ export const trackChangesTool = tool('italylaw_track_changes', {
   output: z.object({
     from: isoDateSchema.describe('Inclusive first day.'),
     to: isoDateSchema.describe('Inclusive last day.'),
+    modified_by: verifiedActIdentitySchema
+      .optional()
+      .describe('Verified modifying publication used to filter this window, when requested.'),
     changes: z.array(change).describe('Observed act and change-date pairs on this page.'),
-    total: z.int().describe('Number of distinct act and change-date pairs.'),
+    total: z.int().describe('Number of matching act and change-date pairs before pagination.'),
     limit: z.int().describe('Requested page size.'),
     offset: z.int().describe('Starting offset.'),
     next_offset: z.int().optional().describe('Offset for the next page, if any.'),
@@ -61,6 +68,28 @@ export const trackChangesTool = tool('italylaw_track_changes', {
     source: sourceSchema.describe('Source attribution and usage notice.'),
   }),
   errors: [
+    {
+      reason: 'ambiguous_modifier',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Several publications match the modifying act reference.',
+      recovery: 'Retry with the codice_redazionale and data_gu of one candidate.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'modifier_not_found',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'The modifying act reference could not be verified.',
+      recovery:
+        'Use italylaw_lookup_citation to verify the modifying publication and retry with its GU coordinates.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'modifier_resolution_too_expensive',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'Resolving the modifying act used the call deadline.',
+      recovery: 'Retry with exact GU coordinates for the modifying act.',
+      thrownBy: 'service',
+    },
     {
       reason: 'upstream_rate_limited',
       code: JsonRpcErrorCode.RateLimited,

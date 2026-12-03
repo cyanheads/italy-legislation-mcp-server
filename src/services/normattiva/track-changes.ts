@@ -2,13 +2,20 @@
 import {
   JsonRpcErrorCode,
   McpError,
+  notFound,
   serializationError,
   timeout,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
-import { romeToday, SOURCE, type VerifiedActIdentity } from '../../domain/contracts.js';
+import {
+  type ActRef,
+  romeToday,
+  SOURCE,
+  type VerifiedActIdentity,
+} from '../../domain/contracts.js';
 import { actCoordinatesKey } from '../../domain/reference.js';
 import { observeChange } from './current-export-cache.js';
+import { resolveAct } from './discovery-service.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import { actFromRow, searchActs } from './search-acts.js';
 
@@ -67,9 +74,53 @@ async function modifier(code: string, signal: AbortSignal): Promise<Modifier> {
   modifiers.set(code, { result, expires: Date.now() + (act ? DAY_MS : 300_000) });
   return result;
 }
+
+async function resolveModifier(
+  ref: ActRef,
+  caller: AbortSignal,
+  deadline: AbortSignal,
+  signal: AbortSignal,
+) {
+  const resolved = await resolveAct(ref, signal).catch((error: unknown) => {
+    caller.throwIfAborted();
+    if (deadline.aborted)
+      throw timeout('The modifying act could not be resolved within the call deadline.', {
+        reason: 'modifier_resolution_too_expensive',
+      });
+    throw error;
+  });
+  if (resolved.status === 'ambiguous') {
+    const candidates = resolved.candidates.map(({ codice_redazionale, data_gu }) => ({
+      codice_redazionale,
+      data_gu,
+    }));
+    const publications = candidates.map(
+      ({ codice_redazionale, data_gu }) => `${codice_redazionale} (${data_gu})`,
+    );
+    throw validationError(
+      `Several publications match the modifying act. Candidates: ${publications.join(', ')}.`,
+      {
+        reason: 'ambiguous_modifier',
+        candidates,
+      },
+    );
+  }
+  if (resolved.status === 'not_found')
+    throw notFound('The modifying act could not be verified.', {
+      reason: 'modifier_not_found',
+    });
+  return resolved.act;
+}
+
 /** The upstream has no change-date order or native paging. Read all windows before slicing. */
 export async function trackChanges(
-  input: { from?: string | undefined; to?: string | undefined; limit: number; offset: number },
+  input: {
+    from?: string | undefined;
+    to?: string | undefined;
+    modified_by?: ActRef | undefined;
+    limit: number;
+    offset: number;
+  },
   caller: AbortSignal,
 ) {
   const { limit, offset } = input;
@@ -82,6 +133,9 @@ export async function trackChanges(
     });
   const deadline = AbortSignal.timeout(50_000),
     signal = AbortSignal.any([caller, deadline]);
+  const modifyingAct = input.modified_by
+    ? await resolveModifier(input.modified_by, caller, deadline, signal)
+    : undefined;
   const entries = new Map<
     string,
     { act: VerifiedActIdentity; last_modified: string; codes: Set<string> }
@@ -141,7 +195,11 @@ export async function trackChanges(
       });
     throw error;
   }
-  const ordered = [...entries.values()].sort(
+  const matches = [...entries.values()];
+  const matchesModifier = (code: string) => code.toUpperCase() === modifyingAct?.codice_redazionale;
+  const ordered = (
+    modifyingAct ? matches.filter((entry) => [...entry.codes].some(matchesModifier)) : matches
+  ).sort(
     (a, b) =>
       b.last_modified.localeCompare(a.last_modified) ||
       b.act.data_gu.localeCompare(a.act.data_gu) ||
@@ -153,6 +211,10 @@ export async function trackChanges(
     const resolved: Modifier[] = [];
     for (const code of entry.codes) {
       caller.throwIfAborted();
+      if (modifyingAct && matchesModifier(code)) {
+        resolved.push({ codice_redazionale: code, resolution: 'resolved', act: modifyingAct });
+        continue;
+      }
       try {
         signal.throwIfAborted();
         resolved.push(await modifier(code, signal));
@@ -176,13 +238,16 @@ export async function trackChanges(
   }
   if (!ordered.length)
     notices.push(
-      'No consolidated-text changes were reported in this window. Change the dates and rerun italylaw_track_changes.',
+      modifyingAct
+        ? `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} in this window. Start the window at its Gazzetta Ufficiale publication date (${modifyingAct.data_gu}).`
+        : 'No consolidated-text changes were reported in this window. Change the dates and rerun italylaw_track_changes.',
     );
   if (changes.some((c) => c.modifiers.some((m) => m.resolution === 'temporarily_unavailable')))
     notices.push('Some modifier lookups were unavailable. The reported codes are preserved.');
   return {
     from,
     to,
+    ...(modifyingAct && { modified_by: modifyingAct }),
     changes,
     total: ordered.length,
     limit,

@@ -132,7 +132,7 @@ export class NormattivaClient {
     );
   }
 
-  /** Reads a complete URN, allowing a blank article-miss envelope only for a verified article request. */
+  /** Reads a complete URN and recognizes article-specific diagnostics only for verified publications. */
   async detailUrn(
     input: { urn: string },
     signal: AbortSignal,
@@ -322,6 +322,18 @@ async function readDetail(
   signal: AbortSignal,
   verifiedArticle = false,
 ): Promise<NormattivaDetailResult> {
+  if (verifiedArticle && response.status === 400) {
+    // The HTTP status already establishes rejection if the optional diagnostic is unreadable.
+    const diagnosticSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
+    let diagnostic: unknown;
+    try {
+      diagnostic = await readJson(response, diagnosticSignal, errorLimitBytes);
+    } catch {
+      throw httpFailure(response);
+    }
+    if (providerCode(diagnostic) === '1003') return { status: 'unsupported_address' };
+    throw httpFailure(response);
+  }
   if (response.status !== 200 && response.status !== 404) throw httpFailure(response);
   const json = await readJson(
     response,

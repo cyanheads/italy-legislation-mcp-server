@@ -351,6 +351,30 @@ it('retains the successful item when verified URN article and annex selectors re
   });
 });
 
+it('keeps a verified article when Normattiva rejects another article URN in the batch', async () => {
+  discover();
+  requests.push(
+    ['/atto/dettaglio-atto-urn', detail(article('93-ter', comma('1.', 'Testo valido.')))],
+    [
+      '/atto/dettaglio-atto-urn',
+      Response.json({ code: '1003', message: 'urn assente o non valido' }, { status: 400 }),
+    ],
+  );
+  expect(
+    (await provision({ provisions: ['art. 93-ter', 'art. 99999'], original: true })).data,
+  ).toMatchObject({
+    results: [
+      { status: 'found', text_markdown: expect.stringContaining('Testo valido.') },
+      {
+        status: 'unsupported_address',
+        address: { article: '99999' },
+        guidance: expect.stringContaining('italylaw_get_act'),
+      },
+    ],
+    unprocessed: [],
+  });
+});
+
 it('keeps an unrelated blank 404 envelope with extra data as an upstream rejection', async () => {
   discover();
   requests.push([

@@ -164,6 +164,7 @@ export type NormattivaDetailResult =
   | { status: 'found'; act: NormattivaDetailAct & { articoloHtml: string } }
   | { status: 'ambiguous'; candidates: NormattivaDetailAct[] }
   | { status: 'not_found'; reason: 'article_absent' | 'unknown_act' }
+  | { status: 'unsupported_address' }
   | { status: 'upstream_refused'; retryAfterSeconds?: number };
 
 const collectionSchema = z.object({

@@ -76,6 +76,76 @@ describe('Normattiva detail', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('preserves other HTTP 400 failures on detail routes', async () => {
+    const rejected = { data: { reason: 'upstream_rejected', retryable: false } };
+    const badUrn = () => Response.json({ code: '1003' }, { status: 400 });
+    const { client } = responses(
+      badUrn(),
+      badUrn(),
+      Response.json({ code: '1004' }, { status: 400 }),
+      new Response('Bad Request', { status: 400 }),
+    );
+    await expect(client.detailUrn(urn, signal)).rejects.toMatchObject(rejected);
+    await expect(
+      client.detailCoordinates(
+        {
+          codiceRedazionale: '000G0001',
+          dataGU: '2000-01-05',
+          idArticolo: 1,
+          sottoArticolo: 1,
+          sottoArticolo1: 0,
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject(rejected);
+    for (let i = 0; i < 2; i++) {
+      await expect(client.detailUrn(urn, signal, { verifiedArticle: true })).rejects.toMatchObject(
+        rejected,
+      );
+    }
+  });
+
+  it.each(['diagnostic budget', 'request budget', 'caller'] as const)(
+    'cancels a stalled verified 400 body on %s abort',
+    async (source) => {
+      const budget = new AbortController();
+      const caller = new AbortController();
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const budgetMs = source === 'request budget' ? 20_000 : 2_000;
+      const stub = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms) => (ms === budgetMs ? budget.signal : timeout(ms)));
+      const reading = Promise.withResolvers<void>();
+      const cancel = vi.fn();
+      // A zero high-water mark starts pull only after readDetail acquires the reader.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            reading.resolve();
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      );
+      const { client, fetch } = responses(new Response(body, { status: 400 }));
+      try {
+        const pending = client.detailUrn(urn, caller.signal, { verifiedArticle: true });
+        await Promise.race([reading.promise, pending]);
+        if (source === 'caller') {
+          caller.abort();
+          await expect(pending).rejects.toBe(caller.signal.reason);
+        } else {
+          budget.abort();
+          await expect(pending).rejects.toMatchObject({ data: { reason: 'upstream_rejected' } });
+        }
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        stub.mockRestore();
+      }
+    },
+  );
+
   it('rejects the blank 404 envelope outside a verified article read', async () => {
     const reject = () => Response.json({ message: '', code: null }, { status: 404 });
     const { client } = responses(reject(), reject());

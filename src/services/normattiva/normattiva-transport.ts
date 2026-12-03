@@ -92,6 +92,9 @@ export class NormattivaTransport {
             return result;
           } catch (error) {
             signal.throwIfAborted();
+            // An optional diagnostic timing out cannot make a received HTTP rejection retryable.
+            if (error instanceof McpError && error.data?.reason === 'upstream_rejected')
+              throw error;
             if (timeout.aborted) {
               throw unavailable();
             }

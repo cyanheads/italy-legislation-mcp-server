@@ -257,6 +257,7 @@ export async function readProvisionArticle(
   else if (urn) result = await client.detailUrn({ urn }, signal, { verifiedArticle: true });
   else return { status: 'unsupported_address' };
   signal.throwIfAborted();
+  if (result.status === 'unsupported_address') return result;
   if (result.status === 'upstream_refused') {
     return {
       status: 'upstream_refused',

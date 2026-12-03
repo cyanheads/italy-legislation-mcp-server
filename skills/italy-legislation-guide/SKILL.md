@@ -4,7 +4,7 @@ description: Use with italylaw_* to disambiguate Italian state acts, locate a co
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -21,7 +21,7 @@ Use the keyless Normattiva corpus for Italian state legislation. Use other sourc
 
 - Resolve ambiguous citations and type mismatches before quoting. Check each candidate against the cited instrument, then select its exact GU pair. If Italian keyword search yields no match, try different Italian terms or wider filters. Additional filters beyond type and year can disable exact phrase matching. Check the returned title or `eu_references` for the exact EU instrument and inspect the Italian measure before concluding it implements that instrument.
 - For wording on a specific day, read the provision using that calendar date. For original wording, select the original version separately. Search's `in_force_on` includes acts that had already been repealed by the selected date. Establish the wording and its applicability from provision-level evidence. GU publication, enactment, export expression, lifecycle event, and feed dates describe different things.
-- A partial provision outline can omit later commi. When today's article is incomplete, use `italylaw_get_act` and follow its exact article path. For an original or historical read the service cannot verify, follow the returned official Normattiva link for the requested version when available. Leave the wording unverified if you cannot obtain that version. Keep the exact annex, suffix, comma and letter when retrying.
+- A partial provision outline can omit later commi. When today's article is incomplete, use `italylaw_get_act` and follow its exact article path. For an original or historical read the service cannot verify, follow the returned official Normattiva link for the requested version when available. Leave the wording unverified if you cannot obtain that version. Keep the annex, suffix and version when retrying. If the article has no printed comma labels, omit the comma and letter to read the whole article and locate the passage in its text.
 
 ## Core chain
 
@@ -30,4 +30,4 @@ Resolve the citation with `italylaw_lookup_citation`, or identify the act with `
 ## Workflows
 
 - **Trace an amendment.** `italylaw_track_changes` finds reported consolidated-text changes in a window. Use `italylaw_list_versions` on the affected act for lifecycle events and their source references. Treat unresolved modifier or notice codes as leads. Read the same provision at the relevant dates to see what changed.
-- **Continue interrupted work.** Resubmit only `unprocessed` citations or provision selectors, retaining the act and date for provisions. For a pending or busy export that returns a `job_token`, wait as indicated and resume `italylaw_get_act` or `italylaw_list_versions` with that token, retaining the desired part or date window. If busy without a token, retry with the act when indicated. If the token expires, restart with the act.
+- **Continue interrupted work.** Resubmit only `unprocessed` citations or provision selectors, retaining the act and date for provisions. For a pending or busy export that returns a `job_token`, wait as indicated and resume `italylaw_get_act` or `italylaw_list_versions` with that token, retaining the desired part or date window. If busy without a token, retry with the act when indicated. If the token expires, restart with the act. If Normattiva reports `export_failed`, wait for the suggested delay and start a new job by act identifier. Use `italylaw_get_provision` for individual articles while exports are unavailable.

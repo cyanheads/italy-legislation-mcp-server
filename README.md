@@ -13,9 +13,15 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/italy-legislation-mcp-server/releases/latest/download/italy-legislation-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=italy-legislation-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvaXRhbHktbGVnaXNsYXRpb24tbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22italy-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fitaly-legislation-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/italy-legislation-mcp-server/releases/latest/download/italy-legislation-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22italy-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fitaly-legislation-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
+
+</div>
+
+<div align="center">
+
+**Public Hosted Server:** [https://italy-legislation.caseyjhand.com/mcp](https://italy-legislation.caseyjhand.com/mcp)
 
 </div>
 
@@ -23,7 +29,7 @@
 
 ## Overview
 
-Italian state legislation from Normattiva, published by the Istituto Poligrafico e Zecca dello Stato. Search acts, resolve citations to their Gazzetta Ufficiale publication, read articles as originally published or in force on a given date, browse the current consolidated text and its lifecycle, and follow recent changes. Runs as a stdio process or a local Streamable HTTP server.
+Italian state legislation from Normattiva, published by the Istituto Poligrafico e Zecca dello Stato. Search acts, resolve citations to their Gazzetta Ufficiale publication, read articles as originally published or in force on a given date, browse the current consolidated text and its lifecycle, and follow recent changes. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) covers publication identity, version selection, and following amendments. MCP clients can read it at `skill://italy-legislation-guide/SKILL.md`.
 
@@ -46,7 +52,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 - `query` matches all Italian search words and honors quoted phrases, including with `type` (e.g. `PLE` or `LEGGE`), `year`, or both. `title_words` searches titles only. It and filters such as `number`, enactment `month` / `day`, enactment or publication date ranges, `in_force_on`, and `status` use advanced search, where words can match individually and quotes do not enforce a phrase.
 - `in_force_on` includes acts that had entered into force by that day, including acts since repealed. `status` selects Normattiva’s consolidation class (`unamended`, `amended`, `repealed`). Use `italylaw_get_provision` with `as_of` for an article’s wording on a date.
 - Up to 500 acts per page (default 25), sorted `newest` or `oldest` by publication; continue with `next_offset`. A larger `limit` is served at 500 with a notice
-- Each act carries its GU coordinates (`codice_redazionale`, `data_gu`), `eli`, `urn` where established, and `eu_references` for EU directives and regulations named in the title, with a CELEX ID where one can be derived. For EU transposition research, verify the exact instrument in `eu_references` or the returned title.
+- Each act carries its GU coordinates (`codice_redazionale`, `data_gu`), `eli`, `urn` where established, and `eu_references` for EU directives, regulations and framework decisions named in the title, in first-mention order with a CELEX ID where one can be derived. For EU transposition research, verify the exact instrument in `eu_references` or the returned title.
 - To return all breakdowns, pass `"facets":["type","year","issuer"]`. Select individual categories as needed. Omitting the selector or passing `[]` omits `facets` from the response.
 
 ---
@@ -54,7 +60,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 ### `italylaw_lookup_citation` <sub>tool</sub>
 
 - 1–25 `citations` per call: long and short Italian forms (`Legge 7 agosto 1990, n. 241`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR, ELI, and Normattiva URLs
-- Common forms include `cod. pen.`, `cod. proc. civ.` and `preleggi` (annex 1 of R.D. 262/1942). A two-digit year searches both centuries. Select a Gazzetta publication from the candidates when both match.
+- Other forms include `legge n. 241 del 1990`, `R.D.L. 1796/1925`, `cod. pen.`, `cod. proc. civ.` and `preleggi` (annex 1 of R.D. 262/1942). `italylaw_list_reference` lists the code aliases, including `C.d.S.`, `TUIR`, `c.nav.` and `c.p.a.`, with their article locations. A two-digit year searches 19YY and also 20YY when that year has begun in Rome. Select a Gazzetta publication from the candidates when both match.
 - Each result is `found` (with `act`, a reusable `act_ref`, and any `provision` and `date_selection` the citation names), `ambiguous` (with `candidates`), or `not_found` with a typed `reason`
 - Citations the 50-second call budget didn't reach come back in `unprocessed` to resubmit
 
@@ -117,7 +123,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http italy-legislation-mcp-server https://italy-legislation.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add italy-legislation-mcp-server -- npx -y @cyanheads/italy-legislation-mcp-server
@@ -150,9 +162,15 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
-| `MCP_USAGE_REPORTING` | Opt in to sending a tool-call usage summary to the maintainer, daily and at shutdown. | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

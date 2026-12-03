@@ -47,52 +47,13 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ### Tool
 
-```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { citationResolutionSchema, sourceSchema } from '../../../domain/contracts.js';
-import { lookupCitations } from '../../../services/normattiva/discovery-service.js';
-
-export const lookupCitationTool = tool('italylaw_lookup_citation', {
-  title: 'Resolve Italian legislation citations',
-  description:
-    'Resolve Italian statutory citations, code abbreviations, URN:NIR, ELI, and Normattiva links to publication coordinates. ...',
-  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
-  input: z.strictObject({
-    citations: z
-      .array(z.string().refine((value) => value.trim().length > 0, { message: 'Each citation must contain text.' }))
-      .min(1)
-      .max(25)
-      .describe('From 1 to 25 citations, for example art. 3-bis della L. 241/1990 or art. 2043 c.c.'),
-  }),
-  output: z.strictObject({
-    results: z.array(citationResolutionSchema).describe('One resolution per processed citation, in input order.'),
-    unprocessed: z
-      .array(z.string())
-      .describe('Original citations remaining when the lookup budget expired. Resubmit these citations.'),
-    notices: z.array(z.string()).describe('Notes about availability and continuing the lookup.'),
-    source: sourceSchema.describe('Normattiva Open Data attribution and legal notice.'),
-  }),
-  errors: [
-    {
-      reason: 'upstream_rate_limited',
-      code: JsonRpcErrorCode.RateLimited,
-      when: 'Normattiva declined the lookup because its rate limit was reached.',
-      recovery: 'Wait for the retry interval before repeating the same call.',
-      thrownBy: 'service',
-      retryable: true,
-    },
-    // upstream_unavailable, upstream_rejected, unexpected_upstream_response …
-  ],
-  handler: ({ citations }, ctx) => lookupCitations(citations, ctx.signal),
-});
-```
+See [the citation lookup definition](src/mcp-server/tools/definitions/lookup-citation.tool.ts) for a complete tool with a configuration-dependent input schema, typed recovery guidance, an ordered batch result and cap telemetry.
 
 No tool defines `format()`: the framework's default renders `content[]` as the JSON of the result, so `content[]` and `structuredContent` carry identical data, Italian legal text and `((…))` amendment markers included.
 
 ### Server config
 
-The server reads no environment variables of its own: Normattiva needs no key, and pacing, deadlines, and cache bounds are constants in the service layer. If one becomes necessary, parse it with `parseEnvConfig` in `src/config/server-config.ts` (the `api-config` skill) and add it to `server.json`, `manifest.json`, and the plugin manifests (see Bundling).
+`getServerConfig()` in `src/config/server-config.ts` parses `ITALYLAW_CLAMP_LIMITS` at startup. It defaults to `true` (up to 100 citations accepted, 25 processed). Setting it to `false` advertises and enforces a 25-item input ceiling. Normattiva requires no key. Pacing, deadlines and cache bounds are service constants.
 
 ### Server identity and instructions
 
@@ -195,6 +156,7 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                              # createApp() entry point
+  config/server-config.ts               # Citation batch limit configuration
   domain/                               # Network-free legal logic
     contracts.ts                        # Shared Zod shapes, SOURCE attribution, Rome-date helpers
     citations.ts                        # Citation, URN:NIR, ELI, and provision-address parsing

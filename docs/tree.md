@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:48:23
+Generated on: 2026-12-03 22:31:45
 
 ```text
 italy-legislation-mcp-server/
@@ -140,6 +140,8 @@ italy-legislation-mcp-server/
 │   └── italy-legislation-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── domain/
 │   │   ├── akn-lifecycle.ts
 │   │   ├── akn-xml.ts
@@ -189,11 +191,13 @@ italy-legislation-mcp-server/
 │   │   └── pagination.test.ts
 │   └── tools/
 │       ├── citation-identities.test.ts
+│       ├── citation-overflow.test.ts
 │       ├── export-fixture.ts
 │       ├── export-integrity.test.ts
 │       ├── italylaw-contract.test.ts
 │       ├── legacy-celex.test.ts
-│       └── provision-recovery.test.ts
+│       ├── provision-recovery.test.ts
+│       └── track-changes-filter.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

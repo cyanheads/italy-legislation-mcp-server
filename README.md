@@ -59,10 +59,10 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 ### `italylaw_lookup_citation` <sub>tool</sub>
 
-- 1–25 `citations` per call: long and short Italian forms (`Legge 7 agosto 1990, n. 241`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR, ELI, and Normattiva URLs
+- Submit up to 100 citations, including long and short Italian forms (`Legge 1° dicembre 1970, n. 898`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR, ELI, and Normattiva URLs.
 - Other forms include `legge n. 241 del 1990`, `R.D.L. 1796/1925`, `cod. pen.`, `cod. proc. civ.` and `preleggi` (annex 1 of R.D. 262/1942). `italylaw_list_reference` lists the code aliases, including `C.d.S.`, `TUIR`, `c.nav.` and `c.p.a.`, with their article locations. A two-digit year searches 19YY and also 20YY when that year has begun in Rome. Select a Gazzetta publication from the candidates when both match.
 - Each result is `found` (with `act`, a reusable `act_ref`, and any `provision` and `date_selection` the citation names), `ambiguous` (with `candidates`), or `not_found` with a typed `reason`
-- Citations the 50-second call budget didn't reach come back in `unprocessed` to resubmit
+- Each call processes up to 25 citations within 50 seconds. Resubmit `unprocessed` to continue in the original order.
 
 ---
 
@@ -78,6 +78,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 ### `italylaw_get_act` <sub>tool</sub>
 
 - `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. Omit `part` for the whole outline
+- For a large code, start with `depth: 1`. A node with `children_omitted` has more entries. Pass its `path` as `part` with `outline: true, depth: 2` to see its immediate children.
 - Reads the current text only, from Normattiva's Akoma Ntoso export: `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
 - `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label), `not_found`, or `ambiguous`
 
@@ -94,6 +95,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 ### `italylaw_track_changes` <sub>tool</sub>
 
 - Inclusive `from` and `to` Rome dates, both or neither; omitted, today and the six days before. `limit` (default 25) and `offset` page the rows, newest change first
+- To find the acts a decree amended, pass its citation or GU coordinates as `modified_by` and start the window at its GU publication date. The total and pages cover changes that name that decree.
 - Each row is one act and change date (`last_modified`) with `modifiers[]`, each a Gazzetta code whose `resolution` is `resolved` (with the modifying `act`), `notice_code`, `unresolved`, or `temporarily_unavailable`
 - A single day that fills Normattiva's change feed fails as `change_window_overflow`; a window too large to read within the call deadline fails as `change_window_too_expensive`, so split it
 
@@ -157,6 +159,7 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `ITALYLAW_CLAMP_LIMITS` | Accept up to 100 citations and return the unprocessed suffix. Set to `false` to advertise and enforce a 25-citation input limit. | `true` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |

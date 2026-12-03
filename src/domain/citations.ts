@@ -8,6 +8,7 @@ import {
   legalSuffixSchema,
   type ProvisionAddress,
   provisionAddressSchema,
+  romeToday,
 } from './contracts.js';
 import { ACT_TYPES, type ActType, actUrn, CODE_ALIASES, findActType } from './reference.js';
 
@@ -257,6 +258,8 @@ const longCitation = new RegExp(
   `^(.*?)(\\d{1,2})\\s+(${months.join('|')})\\s+(\\d{4})(?:\\s*,?\\s*(?:n(?:umero)?\\.?\\s*)?(\\d+))?$`,
   'i',
 );
+const yearCitation = /^(.+?\bn(?:umero)?\.?\s*)(\d+)\s+del\s+(\d{4})$/i;
+
 function shortCitation(value: string) {
   const slash = value.lastIndexOf('/');
   if (slash < 0) return;
@@ -299,16 +302,19 @@ function italianAct(value: string): ParsedCitation {
     };
   }
   const long = longCitation.exec(value);
-  const short = long ? undefined : shortCitation(value);
-  if (!long && !short) return { kind: 'unrecognized_citation' };
-  const typeLabel = (long?.[1] ?? short?.type ?? '')
+  const byYear = long ? undefined : yearCitation.exec(value);
+  const short = long || byYear ? undefined : shortCitation(value);
+  if (!long && !byYear && !short) return { kind: 'unrecognized_citation' };
+  const typeLabel = (long?.[1] ?? byYear?.[1] ?? short?.type ?? '')
     .replace(/\bn(?:umero)?\.?\s*$/i, '')
     .replace(/[,;\s]+$/, '');
   const type = typeLabel ? findActType(typeLabel) : undefined;
   if (typeLabel && !type) return { kind: 'unrecognized_citation' };
   const shortYear = short?.year.length === 2;
-  const year = shortYear ? 1900 + Number(short.year) : Number(long?.[4] ?? short?.year);
-  const label = long?.[5] ?? short?.number;
+  const year = shortYear
+    ? 1900 + Number(short.year)
+    : Number(long?.[4] ?? byYear?.[3] ?? short?.year);
+  const label = long?.[5] ?? byYear?.[2] ?? short?.number;
   const number = label ? normalizeNumber(label) : undefined;
   if (!year || number === '0' || (!number && type?.code !== 'COS'))
     return { kind: 'unrecognized_citation' };
@@ -323,7 +329,10 @@ function italianAct(value: string): ParsedCitation {
   return {
     kind: 'citation',
     year,
-    ...(shortYear && { alternate_year: year + 100 }),
+    ...(shortYear &&
+      year + 100 <= Number(romeToday().slice(0, 4)) && {
+        alternate_year: year + 100,
+      }),
     ...(type ? { type } : {}),
     ...(number ? { number } : {}),
     ...(result?.success ? { enacted_on: result.data } : {}),

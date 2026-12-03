@@ -55,6 +55,7 @@ const abbreviations = new Map([
   ['dlgs', 'PLL'],
   ['dpr', 'PPR'],
   ['rd', 'PRD'],
+  ['rdl', 'PRL'],
   ['l', 'PLE'],
   ['lcost', 'PLC'],
   ['dpcm', 'PCM_DPC'],
@@ -63,13 +64,19 @@ const abbreviations = new Map([
 
 /** Match a vocabulary entry or one-to-one common abbreviation. */
 export function findActType(value: string): ActType | undefined {
+  const exactCode = value.trim().toUpperCase();
   const label = value
     .trim()
     .toUpperCase()
     .replace(/[.\s-]+/g, ' ');
-  const code =
-    abbreviations.get(value.toLowerCase().replace(/[.\s-]+/g, '')) ?? value.trim().toUpperCase();
-  return ACT_TYPES.find((entry) => entry.code === code || entry.label.replace(/-/g, ' ') === label);
+  // The provider's bare RDL code means Regio decreto legislativo, while R.D.L. means Regio decreto-legge.
+  const abbreviation = abbreviations.get(value.toLowerCase().replace(/[.\s-]+/g, ''));
+  return (
+    ACT_TYPES.find((entry) => entry.code === exactCode) ??
+    ACT_TYPES.find(
+      (entry) => entry.code === abbreviation || entry.label.replace(/-/g, ' ') === label,
+    )
+  );
 }
 
 /** A code name with the date and article location of its enacting act. */
@@ -144,6 +151,55 @@ export const CODE_ALIASES: readonly CodeAlias[] = [
     enacted_on: '1942-03-16',
     annex: 1,
   }),
+  ...codeAliases(['C.d.S.', 'cod. strada'], {
+    label: 'Codice della strada',
+    type_code: 'PLL',
+    number: '285',
+    enacted_on: '1992-04-30',
+  }),
+  {
+    alias: 'TUIR',
+    label: 'Testo unico delle imposte sui redditi',
+    type_code: 'PPR',
+    number: '917',
+    enacted_on: '1986-12-22',
+  },
+  {
+    alias: 'TUF',
+    label: 'Testo unico della finanza',
+    type_code: 'PLL',
+    number: '58',
+    enacted_on: '1998-02-24',
+  },
+  {
+    alias: 'TUB',
+    label: 'Testo unico bancario',
+    type_code: 'PLL',
+    number: '385',
+    enacted_on: '1993-09-01',
+  },
+  {
+    alias: 'cod. cons.',
+    label: 'Codice del consumo',
+    type_code: 'PLL',
+    number: '206',
+    enacted_on: '2005-09-06',
+  },
+  ...codeAliases(['c.nav.', 'cod. nav.'], {
+    label: 'Codice della navigazione',
+    type_code: 'PRD',
+    number: '327',
+    enacted_on: '1942-03-30',
+    annex: 1,
+  }),
+  {
+    alias: 'c.p.a.',
+    label: 'Codice del processo amministrativo',
+    type_code: 'PLL',
+    number: '104',
+    enacted_on: '2010-07-02',
+    annex: 1,
+  },
 ];
 
 /** Act number printed in an official label such as "LEGGE 7 agosto 1990, n. 241". */

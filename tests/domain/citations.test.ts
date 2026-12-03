@@ -2,13 +2,22 @@
  * @fileoverview Citation normalization, verified vocabulary, and legal dates.
  * @module tests/domain/citations.test
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { extractEuReferences } from '@/domain/celex.js';
 import { parseCitation, parseProvisionAddress } from '@/domain/citations.js';
 import { dateSelectionSchema, resolveDateSelection, romeToday } from '@/domain/contracts.js';
 import { ACT_TYPES, articleUrn, findActType, normattivaEli } from '@/domain/reference.js';
 
 describe('Italian citations', () => {
+  it('preserves the bare RDL vocabulary code in statutory citations', () => {
+    expect(parseCitation('RDL 1796/1925')).toMatchObject({
+      kind: 'citation',
+      year: 1925,
+      number: '1796',
+      type: { code: 'RDL', label: 'REGIO DECRETO LEGISLATIVO' },
+    });
+  });
+
   it.each([
     ['art. 12 cod. civ.', 2],
     ['art. 12 cod. pen.', 1],
@@ -23,15 +32,61 @@ describe('Italian citations', () => {
     expect(parsed.kind === 'citation' && parsed.provision?.annex).toBe(annex);
   });
 
-  it('recognizes both centuries of a short year without changing four-digit citations', () => {
-    expect(parseCitation('L. 241/90')).toMatchObject({
-      kind: 'citation',
-      year: 1990,
-      alternate_year: 2090,
-      number: '241',
-    });
-    expect(parseCitation('L. 241/9')).toEqual({ kind: 'unrecognized_citation' });
+  it('excludes future second centuries using the calendar year in Rome', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2025-12-31T23:30:00Z'));
+      expect(parseCitation('L. 241/90')).not.toHaveProperty('alternate_year');
+      expect(parseCitation('1/03')).toMatchObject({ year: 1903, alternate_year: 2003 });
+      expect(parseCitation('1/26')).toMatchObject({ year: 1926, alternate_year: 2026 });
+      expect(parseCitation('1/27')).not.toHaveProperty('alternate_year');
+      expect(parseCitation('1/2027')).toEqual({ kind: 'citation', number: '1', year: 2027 });
+      expect(parseCitation('L. 241/9')).toEqual({ kind: 'unrecognized_citation' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
+
+  it.each([
+    ['legge n. 241 del 1990', 'L. 241/1990'],
+    ['D.Lgs. n. 196 del 2003', 'D.Lgs. 196/2003'],
+    ['art. 02-bis, comma 3 della legge numero 0241 del 1990', 'art. 02-bis, comma 3 L. 241/1990'],
+    ['R.D.L. 1796/1925', 'REGIO DECRETO-LEGGE 1796/1925'],
+  ])('resolves %s with the same criteria as %s', (citation, canonical) => {
+    expect(parseCitation(canonical).kind).toBe('citation');
+    expect(parseCitation(citation)).toEqual(parseCitation(canonical));
+  });
+
+  it.each(['legge n. 241 del 90', 'legge n. 0 del 1990', 'legge n. 241 del 0000'])(
+    'rejects malformed year citations such as %s',
+    (citation) => {
+      expect(parseCitation(citation)).toEqual({ kind: 'unrecognized_citation' });
+    },
+  );
+
+  it.each([
+    ['C.d.S.', '1992-04-30', '285', undefined],
+    ['cod. strada', '1992-04-30', '285', undefined],
+    ['TUIR', '1986-12-22', '917', undefined],
+    ['TUF', '1998-02-24', '58', undefined],
+    ['TUB', '1993-09-01', '385', undefined],
+    ['cod. cons.', '2005-09-06', '206', undefined],
+    ['c.nav.', '1942-03-30', '327', 1],
+    ['cod. nav.', '1942-03-30', '327', 1],
+    ['c.p.a.', '2010-07-02', '104', 1],
+  ])(
+    'locates %s at the correct edition and article location',
+    (alias, enactedOn, number, annex) => {
+      const parsed = parseCitation(`art. 1 ${alias}`);
+      expect(parsed).toMatchObject({
+        kind: 'citation',
+        enacted_on: enactedOn,
+        number,
+        provision: { article: '1' },
+      });
+      expect(parsed.kind === 'citation' && parsed.provision?.annex).toBe(annex);
+    },
+  );
 
   it.each([
     'legge.costituzionale:2001-10-18;3',
@@ -183,6 +238,52 @@ describe('act reference', () => {
       },
       { kind: 'regulation', label: 'regolamento (UE) n. 1/12', number: '1/12' },
     ]);
+  });
+
+  it.each([
+    ['regolamento (Euratom) n. 3954/87', '31987R3954'],
+    ['regolamento (CE, Euratom) n. 2988/95', '31995R2988'],
+    ['regolamento (CEEA) n. 3954/87', '31987R3954'],
+    ['regolamento (UE, Euratom) 2020/2093', '32020R2093'],
+    ['regolamento (UE, Euratom) n. 1311/2013', '32013R1311'],
+    ['direttiva 96/29/Euratom', '31996L0029'],
+    ['direttiva 12/34/Euratom', undefined],
+    ['regolamento (UE) n. 2016/679', '32016R0679'],
+    ['regolamento (UE) n. 2016/2017', undefined],
+  ])('extracts %s with CELEX %s', (title, celex) => {
+    const references = extractEuReferences(title);
+    expect(references).toHaveLength(1);
+    expect(references[0]?.celex).toBe(celex);
+  });
+
+  it('walks a plural list through its subject clauses and stops at national citations', () => {
+    expect(
+      extractEuReferences(
+        'Attuazione delle direttive 89/618/Euratom, 90/641/Euratom, 96/29/Euratom, 2006/117/Euratom in materia di radiazioni ionizzanti, 2009/71/Euratom in materia di sicurezza nucleare degli impianti nucleari e 2011/70/Euratom in materia di gestione sicura, e della legge n. 241/1990.',
+      ).map(({ celex }) => celex),
+    ).toEqual(['31989L0618', '31990L0641', '31996L0029', '32006L0117', '32009L0071', '32011L0070']);
+  });
+
+  it('deduplicates normalized instruments without merging different kinds or ambiguous forms', () => {
+    expect(
+      extractEuReferences(
+        'Regolamenti delegati (UE) 2022/1644, e 2022/1645, regolamento di esecuzione (UE) 2022/1646, direttiva delegata (UE) 2022/1644, regolamento (UE) n. 1644/2022 e decisione quadro 2003/568/GAI; regolamento (UE) n. 2016/2017, regolamento (CE) n. 2016/2017.',
+      ).map(({ kind, number, celex }) => [kind, number, celex]),
+    ).toEqual([
+      ['regulation', '2022/1644', '32022R1644'],
+      ['regulation', '2022/1645', '32022R1645'],
+      ['regulation', '2022/1646', '32022R1646'],
+      ['directive', '2022/1644', '32022L1644'],
+      ['framework_decision', '2003/568', '32003F0568'],
+      ['regulation', '2016/2017', undefined],
+      ['regulation', '2016/2017', '32017R2016'],
+    ]);
+  });
+
+  it('leaves unrelated domestic numbers and unqualified EU-like strings out of the result', () => {
+    expect(
+      extractEuReferences('Modifiche alle leggi 241/1990, 1907/2006 e al regolamento 4/2024.'),
+    ).toEqual([]);
   });
 });
 

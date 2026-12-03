@@ -4,6 +4,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { getActTool } from '@/mcp-server/tools/definitions/get-act.tool.js';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 
 beforeAll(() => {
@@ -132,6 +133,155 @@ it('verifies both centuries before returning an ambiguous two-digit citation', a
     unprocessed: [],
   });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('queries 1990 alone for a two-digit year in typed and type-mismatch searches', async () => {
+  const calls: unknown[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const { annoProvvedimento: year, denominazioneAtto: type } = JSON.parse(String(init?.body));
+      calls.push([year, type]);
+      return page(
+        year === 1990 && type !== 'DECRETO-LEGGE'
+          ? [
+              {
+                codiceRedazionale: '090G0294',
+                dataGU: '1990-08-18',
+                dataEmanazione: '1990-08-07',
+                denominazioneAtto: 'LEGGE',
+                descrizioneAtto: 'LEGGE 7 agosto 1990, n. 241',
+              },
+            ]
+          : [],
+      );
+    }),
+  );
+  const result = await advance(
+    runToolContract(lookupCitationTool, {
+      citations: ['L. 241/90', 'legge n. 241 del 1990', 'D.L. 241/90'],
+    }),
+  );
+  expect(assertWire(result)).toMatchObject({
+    results: [
+      { status: 'found', act_ref: { codice_redazionale: '090G0294' } },
+      { status: 'found', act_ref: { codice_redazionale: '090G0294' } },
+      { reason: 'cited_type_mismatch', candidates: [{ codice_redazionale: '090G0294' }] },
+    ],
+    unprocessed: [],
+  });
+  expect(calls).toEqual([
+    [1990, 'LEGGE'],
+    [1990, 'DECRETO-LEGGE'],
+    [1990, undefined],
+  ]);
+});
+
+it('lists annexed code aliases and preserves their annex through lookup and a separate article read', async () => {
+  const row = {
+    codiceRedazionale: '042U0327',
+    dataGU: '1942-04-18',
+    dataEmanazione: '1942-03-30',
+    denominazioneAtto: 'REGIO DECRETO',
+    descrizioneAtto: 'REGIO DECRETO 30 marzo 1942, n. 327',
+  };
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url).endsWith('/ricerca/avanzata')) {
+      expect(body).toMatchObject({ annoProvvedimento: 1942, numeroProvvedimento: 327 });
+      return page([row]);
+    }
+    expect(String(url)).toMatch(/\/dettaglio-atto-urn$/);
+    expect(body.urn).toBe('urn:nir:stato:regio.decreto:1942-03-30;327:1~art1!vig=2026-01-01');
+    return Response.json({
+      data: {
+        atto: {
+          titolo: row.descrizioneAtto,
+          tipoProvvedimentoCodice: 'PRD',
+          codiceRedazionale: row.codiceRedazionale,
+          dataGU: row.dataGU,
+          articoloHtml:
+            '<h2 class="article-num-akn" id="art_1">Art. 1</h2><div class="art-comma-div-akn">Fonti del diritto della navigazione.</div>',
+          articoloDataInizioVigenza: '19420421',
+        },
+      },
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  expect(assertWire(await runToolContract(listReferenceTool, { topic: 'codes' }))).toMatchObject({
+    codes: expect.arrayContaining([
+      expect.objectContaining({ alias: 'c.nav.', annex: 1 }),
+      expect.objectContaining({ alias: 'c.p.a.', annex: 1 }),
+      expect.objectContaining({ alias: 'TUB', number: '385' }),
+    ]),
+  });
+  expect(
+    assertWire(
+      await advance(runToolContract(lookupCitationTool, { citations: ['art. 1 c.nav.'] })),
+    ),
+  ).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        act_ref: { codice_redazionale: '042U0327', data_gu: '1942-04-18' },
+        provision: { article: '1', annex: 1 },
+      },
+    ],
+  });
+  expect(
+    assertWire(
+      await advance(
+        runToolContract(getProvisionTool, {
+          act: 'c.nav.',
+          provisions: ['1'],
+          as_of: '2026-01-01',
+        }),
+      ),
+    ),
+  ).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '1', annex: 1 },
+        text_markdown: expect.stringContaining('Fonti del diritto della navigazione.'),
+      },
+    ],
+  });
+});
+
+it('returns ordered misses at the citation cap and rejects empty or oversized batches', async () => {
+  const citations = Array.from({ length: 25 }, (_, index) => `alias sconosciuto ${index}`);
+  const result = await runToolContract(lookupCitationTool, { citations });
+  expect(assertWire(result)).toMatchObject({
+    results: citations.map((citation) => ({ citation, reason: 'unrecognized_citation' })),
+    unprocessed: [],
+  });
+  for (const invalid of [[], [' '], [...citations, 'L. 241/90']]) {
+    const rejected = await runToolContract(lookupCitationTool, { citations: invalid });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.structuredContent).toHaveProperty('error.code');
+  }
+});
+
+it('renders an upstream refusal with its declared reason and recovery after parsing an alias', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async () => new Response('', { status: 403 })),
+  );
+  const result = await advance(runToolContract(lookupCitationTool, { citations: ['cod. strada'] }));
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      data: {
+        reason: 'upstream_rejected',
+        recovery: { hint: expect.stringContaining('italylaw_list_reference') },
+      },
+    },
+  });
+  expect(result.content[0]).toMatchObject({
+    type: 'text',
+    text: expect.stringContaining('italylaw_list_reference'),
+  });
 });
 
 it('verifies an exact constitutional article using the type and GU date when REST omits the code', async () => {

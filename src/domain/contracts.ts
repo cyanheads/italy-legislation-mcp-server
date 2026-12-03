@@ -39,7 +39,9 @@ export type ActRef = z.infer<typeof actRefSchema>;
 /** An EU instrument as named by an Italian act title. */
 export const euReferenceSchema = z
   .strictObject({
-    kind: z.enum(['directive', 'regulation']).describe('Type of EU instrument cited in the title.'),
+    kind: z
+      .enum(['directive', 'regulation', 'framework_decision'])
+      .describe('Type of EU instrument cited in the title.'),
     number: z.string().describe('Instrument number as cited.'),
     label: z.string().describe('Italian title excerpt identifying the instrument.'),
     celex: z
@@ -47,7 +49,7 @@ export const euReferenceSchema = z
       .optional()
       .describe('EUR-Lex CELEX identifier when the citation supports deriving it.'),
   })
-  .describe('One EU directive or regulation referenced in the Italian act title.');
+  .describe('One EU instrument referenced in the Italian act title.');
 export type EuReference = z.infer<typeof euReferenceSchema>;
 
 /** Metadata verified from official act results. A detail result may lack publication coordinates. */

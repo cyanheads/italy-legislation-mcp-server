@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-02
+
+Resolve more Italian and EU citations, recover large search windows, and preserve verified article results when Normattiva cannot serve a selector.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-12-02 · ⚠️ Breaking
 
 Resolve more Italian citations and verify provisions against the requested version.

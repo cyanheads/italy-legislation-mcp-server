@@ -1,7 +1,7 @@
 # Agent Protocol
 
 **Server:** @cyanheads/italy-legislation-mcp-server
-**Version:** 0.2.0
+**Version:** 0.2.1
 **Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 

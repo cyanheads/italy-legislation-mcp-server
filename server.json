@@ -22,6 +22,13 @@
       "version": "0.2.1",
       "environmentVariables": [
         {
+          "name": "ITALYLAW_CLAMP_LIMITS",
+          "description": "Set false to reject citation batches over 25. The default accepts up to 100 and processes up to 25 per call.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -40,6 +47,13 @@
       "runtimeHint": "npx",
       "version": "0.2.1",
       "environmentVariables": [
+        {
+          "name": "ITALYLAW_CLAMP_LIMITS",
+          "description": "Set false to reject citation batches over 25. The default accepts up to 100 and processes up to 25 per call.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
         {
           "name": "MCP_TRANSPORT_TYPE",
           "description": "Selects the HTTP transport.",

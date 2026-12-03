@@ -26,6 +26,9 @@ const retryGuidance =
 const candidateGuidance =
   'Select one candidate and retry using its codice_redazionale and data_gu.';
 
+/** Maximum number of citation resolutions attempted per request. */
+export const CITATION_BATCH_LIMIT = 25;
+
 function miss(
   reason: 'unrecognized_citation' | 'unsupported_identifier' | 'unknown_act',
 ): Resolution {
@@ -233,14 +236,16 @@ export async function resolveAct(ref: ActRef, signal: AbortSignal): Promise<Cita
   return { citation, ...miss(locator.kind) };
 }
 
-/** Resolve a paced batch in input order, returning the exact suffix on the local deadline. */
+/** Resolve a paced batch in input order, returning the exact suffix after the cap or deadline. */
 export async function lookupCitations(citations: string[], caller: AbortSignal) {
   const deadline = AbortSignal.timeout(50_000);
   const signal = AbortSignal.any([caller, deadline]);
   const resolved = new Map<string, Resolution>();
   const results: CitationResolution[] = [];
   const notices: string[] = [];
-  for (const citation of citations) {
+  const deferredByCap = citations.length - CITATION_BATCH_LIMIT;
+  const batch = deferredByCap > 0 ? citations.slice(0, CITATION_BATCH_LIMIT) : citations;
+  for (const citation of batch) {
     caller.throwIfAborted();
     if (deadline.aborted) break;
     const locator = parseCitation(citation);
@@ -283,7 +288,12 @@ export async function lookupCitations(citations: string[], caller: AbortSignal) 
   }
   caller.throwIfAborted();
   const unprocessed = citations.slice(results.length);
-  if (unprocessed.length)
+  if (deferredByCap > 0) {
+    notices.push(
+      `Citations deferred by the per-call cap of ${CITATION_BATCH_LIMIT}: ${deferredByCap}. Resubmit the unprocessed citations to italylaw_lookup_citation.`,
+    );
+  } else if (unprocessed.length) {
     notices.push('Resubmit the unprocessed citations to italylaw_lookup_citation.');
+  }
   return { results, unprocessed, notices, source: SOURCE };
 }

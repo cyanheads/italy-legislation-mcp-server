@@ -43,7 +43,7 @@ function reference(
   // Pre-harmonization directives and regulations use opposite orders for abbreviated years.
   const legacy =
     kind === 'directive'
-      ? !prefix && !marker && /^(?:CE|CEE|Euratom)$/i.test(postfix ?? '')
+      ? !prefix && /^(?:CE|CEE|Euratom)$/i.test(postfix ?? '')
       : kind === 'regulation' && legacyIssuer.test(prefix ?? '');
   const year = legacy && twentiethCenturySuffix.test(citedYear) ? `19${citedYear}` : citedYear;
   const celex =

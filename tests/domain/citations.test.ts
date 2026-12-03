@@ -9,6 +9,30 @@ import { dateSelectionSchema, resolveDateSelection, romeToday } from '@/domain/c
 import { ACT_TYPES, articleUrn, findActType, normattivaEli } from '@/domain/reference.js';
 
 describe('Italian citations', () => {
+  it.each(['°', 'º'])('recognizes first-day ordinal %s in a written citation', (mark) => {
+    expect(parseCitation(`art. 5 della legge 1${mark} dicembre 1970, n. 898`)).toMatchObject({
+      kind: 'citation',
+      number: '898',
+      enacted_on: '1970-12-01',
+      provision: { article: '5' },
+    });
+  });
+
+  it('verifies a written enactment date and preserves the requested article', () => {
+    expect(parseCitation('art. 5 della legge 1 dicembre 1970, n. 898')).toMatchObject({
+      kind: 'citation',
+      number: '898',
+      enacted_on: '1970-12-01',
+      provision: { article: '5' },
+    });
+    expect(parseCitation('legge 31 febbraio 1970, n. 898')).toEqual({
+      kind: 'unrecognized_citation',
+    });
+    expect(parseCitation('legge 21° dicembre 1970, n. 898')).toEqual({
+      kind: 'unrecognized_citation',
+    });
+  });
+
   it('preserves the bare RDL vocabulary code in statutory citations', () => {
     expect(parseCitation('RDL 1796/1925')).toMatchObject({
       kind: 'citation',
@@ -241,6 +265,10 @@ describe('act reference', () => {
   });
 
   it.each([
+    ['direttiva n. 85/611/CEE', '31985L0611'],
+    ['direttiva 85/611/CEE', '31985L0611'],
+    ['direttiva n. 12/34/CEE', undefined],
+    ['direttiva n. 96/29/Euratom', '31996L0029'],
     ['regolamento (Euratom) n. 3954/87', '31987R3954'],
     ['regolamento (CE, Euratom) n. 2988/95', '31995R2988'],
     ['regolamento (CEEA) n. 3954/87', '31987R3954'],
@@ -254,6 +282,12 @@ describe('act reference', () => {
     const references = extractEuReferences(title);
     expect(references).toHaveLength(1);
     expect(references[0]?.celex).toBe(celex);
+  });
+
+  it('assigns CELEX to every marked directive in a plural list', () => {
+    expect(
+      extractEuReferences('direttive n. 88/180/CEE e n. 88/181/CEE').map(({ celex }) => celex),
+    ).toEqual(['31988L0180', '31988L0181']);
   });
 
   it('walks a plural list through its subject clauses and stops at national citations', () => {

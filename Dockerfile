@@ -164,6 +164,7 @@ ENV MCP_TRANSPORT_TYPE="http"
 ENV MCP_SESSION_MODE="stateless"
 ENV MCP_LOG_LEVEL="info"
 ENV LOGS_DIR="/var/log/italy-legislation-mcp-server"
+ENV ITALYLAW_CLAMP_LIMITS="true"
 
 # Expose the port the server listens on
 EXPOSE ${MCP_HTTP_PORT}

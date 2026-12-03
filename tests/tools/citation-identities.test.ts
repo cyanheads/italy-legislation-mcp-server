@@ -2,6 +2,7 @@
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { getActTool } from '@/mcp-server/tools/definitions/get-act.tool.js';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
@@ -39,6 +40,94 @@ function assertWire(result: Awaited<ReturnType<typeof runToolContract>>) {
   expect(JSON.parse(content.text)).toEqual(result.structuredContent);
   return result.structuredContent;
 }
+
+it('advertises publication code patterns that accept the codes sent on the wire', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async () => page([constitution])),
+  );
+  const result = assertWire(
+    await advance(runToolContract(lookupCitationTool, { citations: ['Cost.'] })),
+  );
+  expect(result).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        act: { codice_redazionale: '047U0001' },
+        act_ref: { codice_redazionale: '047U0001' },
+      },
+    ],
+  });
+  const input = z.toJSONSchema(getProvisionTool.input, { io: 'input', unrepresentable: 'any' });
+  const output = z.toJSONSchema(lookupCitationTool.output, { unrepresentable: 'any' });
+  const coordinates = z.object({
+    properties: z.object({ codice_redazionale: z.object({ pattern: z.string() }) }),
+  });
+  const inputAct = z.object({ anyOf: z.tuple([coordinates]).rest(z.unknown()) });
+  const found = z.object({
+    items: z.object({
+      oneOf: z
+        .tuple([z.object({ properties: z.object({ act: coordinates, act_ref: inputAct }) })])
+        .rest(z.unknown()),
+    }),
+  });
+  const inputPattern = inputAct.parse(input.properties?.act).anyOf[0].properties.codice_redazionale
+    .pattern;
+  const foundProperties = found.parse(output.properties?.results).items.oneOf[0].properties;
+  const actPattern = foundProperties.act.properties.codice_redazionale.pattern;
+  const refPattern = foundProperties.act_ref.anyOf[0].properties.codice_redazionale.pattern;
+  for (const pattern of [inputPattern, actPattern, refPattern]) {
+    const matches = new RegExp(pattern);
+    expect(matches.test('047U0001')).toBe(true);
+    expect(matches.test('09gABC')).toBe(true);
+    expect(matches.test('047-U0001')).toBe(false);
+  }
+});
+
+it('resolves both written ordinal marks using one exact enactment lookup', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      annoProvvedimento: 1970,
+      meseProvvedimento: 12,
+      giornoProvvedimento: 1,
+      numeroProvvedimento: 898,
+    });
+    return page([
+      {
+        codiceRedazionale: '070U0898',
+        dataGU: '1970-12-03',
+        dataEmanazione: '1970-12-01',
+        denominazioneAtto: 'LEGGE',
+        descrizioneAtto: 'LEGGE 1 dicembre 1970, n. 898',
+      },
+    ]);
+  });
+  vi.stubGlobal('fetch', fetch);
+  expect(
+    assertWire(
+      await advance(
+        runToolContract(lookupCitationTool, {
+          citations: [
+            'legge 1° dicembre 1970, n. 898',
+            'legge 1º dicembre 1970, n. 898',
+            'art. 5 della legge 1° dicembre 1970, n. 898',
+          ],
+        }),
+      ),
+    ),
+  ).toMatchObject({
+    results: [
+      { status: 'found', act_ref: { codice_redazionale: '070U0898', data_gu: '1970-12-03' } },
+      { status: 'found', act_ref: { codice_redazionale: '070U0898', data_gu: '1970-12-03' } },
+      {
+        status: 'found',
+        act_ref: { codice_redazionale: '070U0898', data_gu: '1970-12-03' },
+        provision: { article: '5' },
+      },
+    ],
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+});
 
 it('preserves a verified type mismatch on an exact four-digit citation', async () => {
   vi.stubGlobal(
@@ -256,7 +345,7 @@ it('returns ordered misses at the citation cap and rejects empty or oversized ba
     results: citations.map((citation) => ({ citation, reason: 'unrecognized_citation' })),
     unprocessed: [],
   });
-  for (const invalid of [[], [' '], [...citations, 'L. 241/90']]) {
+  for (const invalid of [[], [' '], Array.from({ length: 101 }, () => 'L. 241/90')]) {
     const rejected = await runToolContract(lookupCitationTool, { citations: invalid });
     expect(rejected.isError).toBe(true);
     expect(rejected.structuredContent).toHaveProperty('error.code');

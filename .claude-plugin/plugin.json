@@ -32,12 +32,21 @@
     "eli",
     "celex"
   ],
+  "userConfig": {
+    "ITALYLAW_CLAMP_LIMITS": {
+      "type": "string",
+      "title": "Citation batch continuation",
+      "description": "Set false to reject citation batches over 25. The default accepts up to 100 and processes up to 25 per call.",
+      "default": ""
+    }
+  },
   "mcpServers": {
     "italy-legislation-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/italy-legislation-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "ITALYLAW_CLAMP_LIMITS": "${user_config.ITALYLAW_CLAMP_LIMITS}"
       }
     }
   }

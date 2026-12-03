@@ -63,7 +63,7 @@ it('returns framework decisions and ordered, deduplicated Euratom references on 
           denominazioneAtto: 'DECRETO LEGISLATIVO',
           descrizioneAtto: 'DECRETO LEGISLATIVO 15 marzo 2017, n. 38',
           titoloAtto:
-            'Decisione quadro 2003/568/GAI, direttive 89/618/Euratom e 96/29/Euratom, regolamento (Euratom) n. 3954/87 e direttiva 96/29/Euratom.',
+            'Decisione quadro 2003/568/GAI, direttive n. 89/618/Euratom e n. 96/29/Euratom, regolamento (Euratom) n. 3954/87 e direttiva 96/29/Euratom.',
         },
       ],
     }),
@@ -86,10 +86,10 @@ it('returns framework decisions and ordered, deduplicated Euratom references on 
             {
               kind: 'directive',
               number: '89/618',
-              label: 'direttive 89/618/Euratom',
+              label: 'direttive n. 89/618/Euratom',
               celex: '31989L0618',
             },
-            { kind: 'directive', number: '96/29', label: '96/29/Euratom', celex: '31996L0029' },
+            { kind: 'directive', number: '96/29', label: 'n. 96/29/Euratom', celex: '31996L0029' },
             {
               kind: 'regulation',
               number: '3954/87',

@@ -19,7 +19,7 @@ export const actCoordinatesSchema = z
     codice_redazionale: z
       .string()
       .trim()
-      .regex(/^[a-z0-9]+$/i)
+      .regex(/^[A-Za-z0-9]+$/)
       .toUpperCase()
       .describe('Publication code assigned by the Gazzetta Ufficiale, such as 090G0294.'),
     data_gu: isoDateSchema.describe('Gazzetta Ufficiale publication date.'),

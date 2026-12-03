@@ -10,6 +10,14 @@
   },
   "homepage": "https://github.com/cyanheads/italy-legislation-mcp-server#readme",
   "license": "Apache-2.0",
+  "user_config": {
+    "ITALYLAW_CLAMP_LIMITS": {
+      "type": "string",
+      "title": "Citation batch continuation",
+      "description": "Set false to reject citation batches over 25. The default accepts up to 100 and processes up to 25 per call.",
+      "default": ""
+    }
+  },
   "server": {
     "type": "node",
     "entry_point": "dist/index.js",
@@ -19,7 +27,8 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "ITALYLAW_CLAMP_LIMITS": "${user_config.ITALYLAW_CLAMP_LIMITS}"
       }
     }
   },

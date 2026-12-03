@@ -306,7 +306,7 @@ describe('MCP discovery contracts', () => {
     });
     expect(fetch).toHaveBeenCalledOnce();
     const rejected = await runToolContract(lookupCitationTool, {
-      citations: Array.from({ length: 26 }, () => 'L. 1/2000'),
+      citations: Array.from({ length: 101 }, () => 'L. 1/2000'),
     });
     failure(rejected, JsonRpcErrorCode.InvalidParams);
     expect(text(rejected)).toContain('citations');

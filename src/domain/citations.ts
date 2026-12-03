@@ -255,7 +255,7 @@ const months = [
   'dicembre',
 ];
 const longCitation = new RegExp(
-  `^(.*?)(\\d{1,2})\\s+(${months.join('|')})\\s+(\\d{4})(?:\\s*,?\\s*(?:n(?:umero)?\\.?\\s*)?(\\d+))?$`,
+  `^(.*?)(\\d{1,2}|1[°º])\\s+(${months.join('|')})\\s+(\\d{4})(?:\\s*,?\\s*(?:n(?:umero)?\\.?\\s*)?(\\d+))?$`,
   'i',
 );
 const yearCitation = /^(.+?\bn(?:umero)?\.?\s*)(\d+)\s+del\s+(\d{4})$/i;
@@ -319,10 +319,11 @@ function italianAct(value: string): ParsedCitation {
   if (!year || number === '0' || (!number && type?.code !== 'COS'))
     return { kind: 'unrecognized_citation' };
   const month = long?.[3]?.toLowerCase();
+  const day = long?.[2]?.replace(/[°º]$/, '').padStart(2, '0');
   const result =
     long && month
       ? isoDateSchema.safeParse(
-          `${long[4]}-${String(months.indexOf(month) + 1).padStart(2, '0')}-${long[2]?.padStart(2, '0')}`,
+          `${long[4]}-${String(months.indexOf(month) + 1).padStart(2, '0')}-${day}`,
         )
       : undefined;
   if (result && !result.success) return { kind: 'unrecognized_citation' };

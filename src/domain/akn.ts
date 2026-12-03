@@ -170,10 +170,26 @@ function parseIdentity(
   if (
     !coordinates.success ||
     !expressionDate.success ||
-    (publicationDate && publicationDate !== coordinates.data.data_gu) ||
-    (eliDate && eliDate !== expressionDate.data.replaceAll('-', ''))
+    (publicationDate && publicationDate !== coordinates.data.data_gu)
   )
     throw unsafeXml();
+  let expression_date = expressionDate.data;
+  if (eliDate) {
+    const consolidation = isoDateSchema.safeParse(
+      eliDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3'),
+    );
+    if (!consolidation.success) throw unsafeXml();
+    if (consolidation.data !== expression_date) {
+      // Some current exports keep the original effective date on FRBRExpression and date only the work ELI.
+      if (
+        expressionEli ||
+        eliForm?.toUpperCase() !== 'CONSOLIDATED' ||
+        consolidation.data < expression_date
+      )
+        throw unsafeXml();
+      expression_date = consolidation.data;
+    }
+  }
   const numero_gu = attr(publication, 'number');
   const title = children(child(act, 'preface'), 'p')
     .map((paragraph) => label(child(paragraph, 'docTitle')))
@@ -194,7 +210,7 @@ function parseIdentity(
       ...(workDate.success && { enacted_on: workDate.data }),
       ...(title && { title }),
     },
-    expression_date: expressionDate.data,
+    expression_date,
     ...(expression_mode && { expression_mode }),
   };
 }

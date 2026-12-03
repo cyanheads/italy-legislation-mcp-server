@@ -17,6 +17,13 @@ const outlineNode = z
     path: z.string().describe('Exact path to pass as part.'),
     first_article: z.string().optional().describe('First article label within this section.'),
     last_article: z.string().optional().describe('Last article label within this section.'),
+    children_omitted: z
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Direct outline children hidden by depth. Pass this path as part with outline: true to expand it.',
+      ),
     get children(): z.ZodOptional<z.ZodArray<typeof outlineNode>> {
       return z
         .array(outlineNode)
@@ -40,12 +47,19 @@ export const getActTool = tool('italylaw_get_act', {
       .min(1)
       .optional()
       .describe(
-        'Exact outline path or unambiguous Italian section, article, preamble, or annex label. Omit for the full outline.',
+        'Exact outline path or unambiguous Italian section, article, preamble, or annex label. Omit to outline the act.',
       ),
     outline: z
       .boolean()
       .optional()
       .describe('Return the selected part as an outline instead of legal text.'),
+    depth: z
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Maximum outline levels, starting at 1 for the returned top level or selected part. Omit for the full outline. Ignored when returning text.',
+      ),
   }),
   output: z.strictObject({
     ...exportOutputFields,
@@ -169,7 +183,8 @@ export const getActTool = tool('italylaw_get_act', {
       expression_date: document.expression_date,
       version_count: document.versions.length,
     };
-    if (!input.part) return { ...ready, outline: outlineLegalText(document.tree) };
+    if (!input.part)
+      return { ...ready, outline: outlineLegalText(document.tree, undefined, input.depth) };
     const selected = selectPart(document.tree, input.part);
     if ('candidate_paths' in selected) {
       return {
@@ -181,7 +196,8 @@ export const getActTool = tool('italylaw_get_act', {
         guidance: 'Pass an exact path from the outline. Omit part to view the full outline.',
       };
     }
-    if (input.outline) return { ...ready, outline: outlineLegalText(document.tree, selected.path) };
+    if (input.outline)
+      return { ...ready, outline: outlineLegalText(document.tree, selected.path, input.depth) };
     const { node, path } = selected;
     return {
       ...ready,

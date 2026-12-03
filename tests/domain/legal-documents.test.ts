@@ -133,6 +133,43 @@ describe('Akoma Ntoso', () => {
     );
   });
 
+  it('returns a full outline in source order without omission metadata', () => {
+    const { tree } = parseAkn(xml);
+    const outline = outlineLegalText(tree);
+    expect(outline.map(({ path }) => path)).toEqual(['Intestazione', 'Titolo I', 'Allegato 1']);
+    expect(outline[1]?.children?.[0]?.children).toEqual([
+      { kind: 'article', label: 'Art. 1', heading: 'Il testo', path: 'Titolo I / Capo I / Art. 1' },
+    ]);
+    expect(JSON.stringify(outline)).not.toContain('children_omitted');
+  });
+
+  it('counts direct children and preserves ranges across a cut with repeated labels', () => {
+    const { tree } = parseAkn(
+      xml.replace(
+        '</chapter></title>',
+        '</chapter><chapter eId="second"><num>Capo I</num><article><num>Art. 2</num></article></chapter></title>',
+      ),
+    );
+    expect(outlineLegalText(tree, undefined, 1)[1]).toEqual({
+      kind: 'title',
+      label: 'Titolo I',
+      path: 'Titolo I',
+      first_article: 'Art. 1',
+      last_article: 'Art. 2',
+      children_omitted: 2,
+    });
+    const children = outlineLegalText(tree, 'Titolo I', 2)[0]?.children;
+    expect(children?.map(({ path, children_omitted }) => [path, children_omitted])).toEqual([
+      ['Titolo I / Capo I [1]', 1],
+      ['Titolo I / Capo I [second]', 1],
+    ]);
+    const selected = selectPart(tree, 'Titolo I / Capo I [second]');
+    expect(selected).toMatchObject({ node: { id: 'second' } });
+    expect(outlineLegalText({ kind: 'document', label: '', children: [] }, undefined, 1)).toEqual(
+      [],
+    );
+  });
+
   it('rejects unrelated namespaces and inconsistent expression identity', () => {
     expect(() =>
       parseAkn(
@@ -141,10 +178,34 @@ describe('Akoma Ntoso', () => {
     ).toThrow(
       expect.objectContaining({ data: expect.objectContaining({ reason: 'unsafe_export' }) }),
     );
-    expect(() => parseAkn(xml.replace('CONSOLIDATED/20240101', 'CONSOLIDATED/20240201'))).toThrow(
+    const conflictingExpression = xml.replace(
+      '</FRBRExpression>',
+      '<FRBRalias name="eli" value="/eli/id/2000/01/05/000G0001/CONSOLIDATED/20240201"/></FRBRExpression>',
+    );
+    expect(() => parseAkn(conflictingExpression)).toThrow(
       expect.objectContaining({ data: expect.objectContaining({ reason: 'unsafe_export' }) }),
     );
   });
+
+  it.each([
+    ['20260230', '2000-01-05'],
+    ['19990101', '2000-01-05'],
+    ['20261119', '2000-01-06'],
+  ])(
+    'rejects an invalid work-only ELI expression for %s and publication %s',
+    (eliDate, publication) => {
+      const edited = xml
+        .replace('/CONSOLIDATED/20240101', `/CONSOLIDATED/${eliDate}`)
+        .replace(
+          '<FRBRExpression><FRBRdate date="2024-01-01"/>',
+          '<FRBRExpression><FRBRdate date="2000-01-05"/>',
+        )
+        .replace('<publication date="2000-01-05"', `<publication date="${publication}"`);
+      expect(() => parseAkn(edited)).toThrow(
+        expect.objectContaining({ data: expect.objectContaining({ reason: 'unsafe_export' }) }),
+      );
+    },
+  );
 });
 
 describe('article HTML', () => {

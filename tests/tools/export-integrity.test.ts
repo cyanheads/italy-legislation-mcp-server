@@ -119,6 +119,167 @@ function queueDownload(zip: Uint8Array<ArrayBuffer>) {
   );
 }
 
+it.each([
+  ['042U0262', '1942-04-04', '1944-11-10', '2026-11-19', '2026-11-18'],
+  ['030U1398', '1930-10-26', '1931-07-01', '2026-10-31', '2026-10-22'],
+])(
+  'reads the work-only consolidation date in the export for %s',
+  async (code, gu, original, consolidation, latestEvent) => {
+    const zip = (extraction: string) =>
+      exportZip(`${gu}_${code}_VIGENZA_${extraction}_V0.xml`, (xml) =>
+        xml
+          .replace(
+            '/2000/01/05/000G0001/CONSOLIDATED/20240101',
+            `/${gu.replaceAll('-', '/')}/${code}/CONSOLIDATED/${consolidation.replaceAll('-', '')}`,
+          )
+          .replace(
+            '<FRBRExpression><FRBRdate date="2024-01-01"/>',
+            `<FRBRExpression><FRBRdate date="${original}"/>`,
+          )
+          .replace('<publication date="2000-01-05"', `<publication date="${gu}"`)
+          .replace('eId="later" date="2024-01-01"', `eId="later" date="${latestEvent}"`),
+      );
+    const coordinates = { codice_redazionale: code, data_gu: gu };
+    const signal = new AbortController().signal;
+    const extraction = '2026-12-03';
+    await expect(
+      advance(readExportArchive(zip(extraction), coordinates, extraction, signal)),
+    ).resolves.toMatchObject({
+      extracted_on: extraction,
+      document: {
+        identity: coordinates,
+        expression_date: consolidation,
+        versions: [{ event_id: 'first' }, { event_id: 'later', valid_from: latestEvent }],
+      },
+    });
+    await expect(
+      advance(readExportArchive(zip(latestEvent), coordinates, extraction, signal)),
+    ).rejects.toMatchObject({
+      data: { reason: 'unsafe_export' },
+    });
+  },
+);
+
+it('keeps consolidation and lifecycle dates distinct on both export tools', async () => {
+  queueStart();
+  queueDownload(
+    exportZip(undefined, (xml) =>
+      xml
+        .replace(
+          '<FRBRExpression><FRBRdate date="2024-01-01"/>',
+          '<FRBRExpression><FRBRdate date="2000-01-05"/>',
+        )
+        .replace('eId="later" date="2024-01-01"', 'eId="later" date="2023-12-31"'),
+    ),
+  );
+  const token = pendingToken(await advance(runToolContract(getActTool, { act, wait_seconds: 0 })));
+  const versions = await advance(runToolContract(listVersionsTool, { job_token: token, limit: 1 }));
+  ready(versions);
+  expect(versions.structuredContent).toMatchObject({
+    expression_date: '2024-01-01',
+    versions: [{ valid_from: '2023-12-31' }],
+  });
+  const outline = await runToolContract(getActTool, { job_token: token });
+  ready(outline);
+  expect(outline.structuredContent).toMatchObject({ expression_date: '2024-01-01' });
+});
+
+it('retains unsafe-export recovery when the work ELI date follows extraction', async () => {
+  queueStart();
+  queueDownload(
+    exportZip(undefined, (xml) => xml.replace('/CONSOLIDATED/20240101', '/CONSOLIDATED/20240714')),
+  );
+  const result = await advance(runToolContract(getActTool, { act }));
+  error(
+    result,
+    JsonRpcErrorCode.SerializationError,
+    'unsafe_export',
+    'Read the required articles with italylaw_get_provision',
+  );
+});
+
+it('expands a cut outline path on a resumed export and preserves complete text', async () => {
+  queueStart();
+  queueDownload(exportZip());
+  const token = pendingToken(await advance(runToolContract(getActTool, { act, wait_seconds: 0 })));
+  const shallow = await advance(runToolContract(getActTool, { job_token: token, depth: 1 }));
+  ready(shallow);
+  expect(shallow.structuredContent).toMatchObject({
+    outline: [
+      {
+        kind: 'title',
+        path: 'Titolo I',
+        first_article: 'Art. 1',
+        last_article: 'Art. 1',
+        children_omitted: 1,
+      },
+      { kind: 'annex', path: 'Allegato 1', children_omitted: 1 },
+    ],
+  });
+  const rootOutline = getActTool.output.parse(shallow.structuredContent).outline;
+  expect(rootOutline?.[0]).not.toHaveProperty('children');
+  const part = rootOutline?.[0]?.path;
+  expect(part).toBe('Titolo I');
+
+  const expanded = await runToolContract(getActTool, {
+    job_token: token,
+    part,
+    outline: true,
+    depth: 2,
+  });
+  ready(expanded);
+  expect(expanded.structuredContent).toMatchObject({
+    outline: [
+      {
+        path: 'Titolo I',
+        children: [
+          {
+            path: 'Titolo I / Capo I',
+            first_article: 'Art. 1',
+            last_article: 'Art. 1',
+            children_omitted: 1,
+          },
+        ],
+      },
+    ],
+  });
+  const chapter = getActTool.output.parse(expanded.structuredContent).outline?.[0]?.children?.[0];
+  expect(chapter).not.toHaveProperty('children');
+  const leaf = await runToolContract(getActTool, {
+    job_token: token,
+    part: chapter?.path,
+    outline: true,
+    depth: 2,
+  });
+  ready(leaf);
+  expect(getActTool.output.parse(leaf.structuredContent).outline?.[0]?.children).toEqual([
+    { kind: 'article', label: 'Art. 1', heading: 'Regole', path: 'Titolo I / Capo I / Art. 1' },
+  ]);
+
+  const completeText = await runToolContract(getActTool, {
+    job_token: token,
+    part: chapter?.path,
+    depth: 1,
+  });
+  ready(completeText);
+  expect(getActTool.output.parse(completeText.structuredContent).part).toEqual({
+    path: 'Titolo I / Capo I',
+    label: 'Capo I',
+    text_markdown:
+      'Capo I\n\nArt. 1 Regole\n\n01. Testo ((**nuovo**)) con [fonte](<https://www.normattiva.it/fonte>).',
+  });
+});
+
+it.each([0, -1, 1.5])('rejects invalid outline depth %s at the tool boundary', async (depth) => {
+  const result = await runToolContract(getActTool, { act, depth });
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { data: { reason: 'invalid_arguments' } },
+  });
+  expect(text(result)).toContain('depth');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('rejects an explicitly original expression under a V filename', async () => {
   queueStart();
   queueDownload(

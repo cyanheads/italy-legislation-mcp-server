@@ -36,6 +36,7 @@ export interface LegalNode {
 
 interface Outline {
   children?: Outline[];
+  children_omitted?: number;
   first_article?: string;
   heading?: string;
   kind: LegalKind;
@@ -113,7 +114,7 @@ function parts(node: LegalNode, parent = ''): Part[] {
   });
 }
 
-function describePart(entry: Part): Outline {
+function describePart(entry: Part, depth: number): Outline {
   const { node, path, children } = entry;
   const articles = node.kind === 'article' ? [node] : descendants(node, 'article');
   const first = articles[0];
@@ -129,16 +130,23 @@ function describePart(entry: Part): Outline {
         first_article: first.label,
         last_article: last.label,
       }),
-    ...(children.length && { children: children.map(describePart) }),
+    ...(children.length &&
+      (depth === 1
+        ? { children_omitted: children.length }
+        : { children: children.map((child) => describePart(child, depth - 1)) })),
   };
 }
 
 /** Build an outline with exact, reusable selectors in publication order. */
-export function outlineLegalText(tree: LegalNode, selectedPath?: string): Outline[] {
+export function outlineLegalText(
+  tree: LegalNode,
+  selectedPath?: string,
+  depth = Infinity,
+): Outline[] {
   const outline = parts(tree);
-  if (selectedPath === undefined) return outline.map(describePart);
+  if (selectedPath === undefined) return outline.map((entry) => describePart(entry, depth));
   const entry = flattenParts(outline).find((part) => part.path === selectedPath);
-  return entry ? [describePart(entry)] : [];
+  return entry ? [describePart(entry, depth)] : [];
 }
 
 function normalizePart(path: string): string {

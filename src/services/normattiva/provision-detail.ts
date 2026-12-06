@@ -50,6 +50,7 @@ interface Article {
 type ArticleRead =
   | Article
   | { status: 'article_absent' | 'attachment_index' | 'unsupported_address' }
+  | { status: 'not_yet_in_force'; valid_from: ISODate }
   | { status: 'unverified_fragment' }
   | { status: 'upstream_refused'; retry_after_seconds?: number }
   | { status: 'ambiguous'; candidates: VerifiedActIdentity[] };
@@ -123,11 +124,20 @@ function hasAbsenceMarker(node: LegalNode): boolean {
   );
 }
 
+function nextIsoDate(date: ISODate): ISODate {
+  const [year = 0, month = 1, day = 1] = date.split('-').map(Number);
+  const next = new Date(0);
+  next.setUTCFullYear(year, month - 1, day + 1);
+  return next.toISOString().slice(0, 10);
+}
+
 function publicationMatches(detail: NormattivaDetailAct, act: VerifiedActIdentity): boolean {
   const code = detail.codiceRedazionale?.toUpperCase();
   const typeCode = detail.tipoProvvedimentoCodice?.trim().toUpperCase();
+  const detailCodeType = typeCode ? findActType(typeCode) : undefined;
   const typeName = detail.tipoProvvedimentoDescrizione?.trim();
-  const detailType = typeName && findActType(typeName);
+  const detailType = typeName ? findActType(typeName) : undefined;
+  const actIssue = act.numero_gu && /^\d+$/.test(act.numero_gu) ? Number(act.numero_gu) : undefined;
   const number = detail.numeroProvvedimento || labelNumber(detail.titolo);
   const [year, month, day] = act.enacted_on?.split('-').map(Number) ?? [];
   const sparseConstitution = isConstitution(act.type_code, act);
@@ -139,7 +149,14 @@ function publicationMatches(detail: NormattivaDetailAct, act: VerifiedActIdentit
   return (
     detailPublicationDate(detail) === act.data_gu &&
     (!code || code === act.codice_redazionale) &&
-    (!act.type_code || !typeCode || typeCode === act.type_code) &&
+    (!actIssue ||
+      detail.numeroGU == null ||
+      detail.numeroGU <= 0 ||
+      detail.numeroGU === actIssue) &&
+    (!act.type_code ||
+      !typeCode ||
+      typeCode === act.type_code ||
+      (detailCodeType ?? detailType)?.code === act.type_code) &&
     (!typeName ||
       (detailType && act.type_code
         ? detailType.code === act.type_code
@@ -274,11 +291,11 @@ export async function readProvisionArticle(
   }
   let detail: NormattivaDetailAct;
   if (result.status === 'ambiguous') {
-    const exact = result.candidates.filter(
-      (candidate) => candidate.codiceRedazionale && publicationMatches(candidate, act),
-    );
-    if (exact.length === 1 && exact[0]) {
-      detail = exact[0];
+    const matching = result.candidates.filter((candidate) => publicationMatches(candidate, act));
+    const exact = matching.filter((candidate) => candidate.codiceRedazionale);
+    const matched = exact.length > 0 ? exact : matching;
+    if (matched.length === 1 && matched[0]) {
+      detail = matched[0];
     } else {
       const candidates = result.candidates.flatMap((candidate) => {
         if (!candidate.codiceRedazionale) return [];
@@ -358,6 +375,9 @@ export async function readProvisionArticle(
       selection.as_of <= end &&
       hasAbsenceMarker(selected.node)
     ) {
+      if (end >= today && end < '9999-12-31') {
+        return { status: 'not_yet_in_force', valid_from: nextIsoDate(end) };
+      }
       return { status: 'article_absent' };
     }
     throw invalidArticle('Normattiva returned an unrecognized article absence placeholder.');

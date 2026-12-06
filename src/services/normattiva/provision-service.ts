@@ -161,6 +161,19 @@ async function readOne(
     }
     case 'article_absent':
       return { status: 'not_found', address, reason: 'article_absent', guidance: articleAbsent };
+    case 'not_yet_in_force': {
+      const retry = act.urn
+        ? `Repeat italylaw_get_provision with as_of set to ${result.valid_from} or later, or set original to true.`
+        : `Retry italylaw_get_provision on or after ${result.valid_from}, or open the official Normattiva act link${act.normattiva_url ? ` (${act.normattiva_url})` : ''}.`;
+      return {
+        status: 'not_found',
+        address,
+        reason: 'not_yet_in_force',
+        valid_from: result.valid_from,
+        scheduled: true,
+        guidance: `This provision enters into force on ${result.valid_from}. ${retry}`,
+      };
+    }
     case 'attachment_index':
       return {
         status: 'unsupported_address',

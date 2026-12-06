@@ -46,9 +46,9 @@ export function actFromDetail(
   requested?: ActCoordinates,
 ): ActIdentity {
   const label = detail.titolo.trim();
-  const entry = findActType(
-    detail.tipoProvvedimentoCodice ?? detail.tipoProvvedimentoDescrizione ?? '',
-  );
+  const entry =
+    findActType(detail.tipoProvvedimentoCodice ?? '') ??
+    findActType(detail.tipoProvvedimentoDescrizione ?? '');
   const type = detail.tipoProvvedimentoDescrizione?.trim() || entry?.label;
   if (!label || !type) {
     throw serializationError('Normattiva detail lacks its act type or label.', {

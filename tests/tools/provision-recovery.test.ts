@@ -3,6 +3,7 @@
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
+import { actFromDetail } from '@/services/normattiva/act-from-detail.js';
 import { cacheCurrentExport } from '@/services/normattiva/current-export-cache.js';
 
 const act = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
@@ -595,3 +596,457 @@ it('recovers current ranges from a fresh export but rejects mismatched historica
     ],
   });
 });
+
+const dlgs36 = { codice_redazionale: '23G00044', data_gu: '2023-03-31' };
+const l222 = { codice_redazionale: '26G00236', data_gu: '2026-12-02' };
+const dpcm = { codice_redazionale: '26G00238', data_gu: '2026-12-03' };
+
+function verbatimJson(body: string, status = 200) {
+  return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+}
+
+function searchRow(row: Record<string, unknown>) {
+  return Response.json({ listaAtti: [row], numeroAttiTrovati: 1 });
+}
+
+function patchDetailAtto(raw: string, patch: Record<string, unknown>) {
+  const parsed = JSON.parse(raw) as { data: { atto: Record<string, unknown> } };
+  return Response.json({ ...parsed, data: { atto: { ...parsed.data.atto, ...patch } } });
+}
+
+function setClockAtLeast(iso: string) {
+  const target = Date.parse(iso);
+  if (Date.now() < target) vi.setSystemTime(target);
+}
+
+it('outlines and selects numbered commi and nested letters from captured art-just-text-akn markup', async () => {
+  setClockAtLeast('2026-12-06T12:00:00Z');
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto', verbatimJson(capturedDlgs36Art50Coords)],
+  );
+  const outlined = await provision({ act: dlgs36, provisions: [{ article: '50' }], outline: true });
+  expect(outlined.isError).not.toBe(true);
+  expect(outlined.data).toMatchObject({
+    results: [
+      {
+        status: 'outline',
+        label: 'Art. 50',
+        commi: [
+          { label: '1' },
+          { label: '2' },
+          { label: '2-bis' },
+          { label: '3' },
+          { label: '4' },
+          { label: '5' },
+          { label: '6' },
+          { label: '7' },
+          { label: '8' },
+          { label: '9' },
+        ],
+      },
+    ],
+  });
+
+  requests.push(['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)]);
+  const selected = await provision({
+    act: dlgs36,
+    provisions: [
+      { article: '50', comma: '1' },
+      { article: '50', comma: '1', letter: 'a' },
+      { article: '50', comma: '2-bis' },
+      { article: '50', comma: '3' },
+    ],
+  });
+  expect(selected.isError).not.toBe(true);
+  expect(selected.data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        text_markdown: expect.stringContaining('a) affidamento diretto per lavori'),
+      },
+      {
+        status: 'found',
+        text_markdown: expect.stringMatching(/^a\) affidamento diretto per lavori/),
+      },
+      {
+        status: 'found',
+        text_markdown: expect.stringContaining('2-bis. ((Le stazioni appaltanti'),
+      },
+      {
+        status: 'found',
+        text_markdown: expect.stringContaining('3. ((COMMA ABROGATO DAL'),
+      },
+    ],
+  });
+});
+
+it('resolves an uncoded data.lista entry matching the requested GU publication and checks same-day uniqueness', async () => {
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', verbatimJson(capturedDlgs36Art50Urn20241230)],
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+  );
+  const result = await provision({
+    act: dlgs36,
+    provisions: [{ article: '50', comma: '1', letter: 'a' }],
+    as_of: '2024-12-30',
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    act: { codice_redazionale: '23G00044', data_gu: '2023-03-31', numero_gu: '77' },
+    results: [
+      {
+        status: 'found',
+        label: 'Art. 50',
+        valid_from: '2023-04-01',
+        valid_to: '2024-12-30',
+        scheduled: false,
+        text_markdown: expect.stringMatching(/^a\) affidamento diretto/),
+      },
+    ],
+  });
+});
+
+it('surfaces ambiguity when sameDayPublications finds multiple publications on the uncoded candidate GU date', async () => {
+  const parsedSearch = JSON.parse(capturedSearchDlgs36) as {
+    listaAtti: Array<Record<string, unknown>>;
+    numeroAttiTrovati: number;
+  };
+  const sameDayPair = Response.json({
+    ...parsedSearch,
+    listaAtti: [
+      parsedSearch.listaAtti[0],
+      { ...parsedSearch.listaAtti[0], codiceRedazionale: '23G00999' },
+    ],
+    numeroAttiTrovati: 2,
+  });
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', verbatimJson(capturedDlgs36Art50Urn20241230)],
+    ['/ricerca/avanzata', sameDayPair],
+  );
+  const result = await provision({
+    act: dlgs36,
+    provisions: [{ article: '50' }],
+    as_of: '2024-12-29',
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    results: [
+      {
+        status: 'ambiguous',
+        candidates: [
+          { codice_redazionale: '23G00044', data_gu: '2023-03-31' },
+          { codice_redazionale: '23G00999', data_gu: '2023-03-31' },
+        ],
+      },
+    ],
+  });
+});
+
+it('fails closed when uncoded data.lista candidates do not uniquely match the verified publication', async () => {
+  discover();
+  requests.push(['/atto/dettaglio-atto-urn', verbatimJson(capturedDlgs36Art50Urn20241230)]);
+  const unmatched = await provision({ provisions: ['art. 50'], as_of: '2024-12-30' });
+  expect(unmatched.isError).toBe(true);
+  expect(unmatched.data).toMatchObject({
+    error: { data: { reason: 'unexpected_upstream_response' } },
+  });
+
+  const parsedLista = JSON.parse(capturedDlgs36Art50Urn20241230) as {
+    data: { atto: null; lista: Array<Record<string, unknown>> };
+  };
+  const duplicated = Response.json({
+    ...parsedLista,
+    data: { atto: null, lista: [parsedLista.data.lista[0], parsedLista.data.lista[0]] },
+  });
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', duplicated],
+  );
+  const dupResult = await provision({
+    act: dlgs36,
+    provisions: [{ article: '50' }],
+    as_of: '2024-12-28',
+  });
+  expect(dupResult.isError).toBe(true);
+  expect(dupResult.data).toMatchObject({
+    error: { data: { reason: 'unexpected_upstream_response' } },
+  });
+});
+
+it('resolves an uncoded data.lista candidate without relying on sottoTitolo', async () => {
+  const parsedLista = JSON.parse(capturedDlgs36Art50Urn20241230) as {
+    data: { atto: null; lista: Array<Record<string, unknown>> };
+  };
+  const noSubtitle = Response.json({
+    ...parsedLista,
+    data: {
+      atto: null,
+      lista: parsedLista.data.lista.map((entry) => ({ ...entry, sottoTitolo: null })),
+    },
+  });
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', noSubtitle],
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+  );
+  const result = await provision({
+    act: dlgs36,
+    provisions: [{ article: '50', comma: '1' }],
+    as_of: '2024-12-27',
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    results: [{ status: 'found', valid_from: '2023-04-01', valid_to: '2024-12-30' }],
+  });
+});
+
+it('reports vacatio legis as not_yet_in_force with valid_from, scheduled: true, and URN guidance in one upstream call', async () => {
+  setClockAtLeast('2026-12-06T12:00:00Z');
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00236)],
+    ['/atto/dettaglio-atto', verbatimJson(capturedL222Art1CoordsToday)],
+  );
+  const result = await provision({ act: l222, provisions: [{ article: '1' }] });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    results: [
+      {
+        address: { article: '1' },
+        status: 'not_found',
+        reason: 'not_yet_in_force',
+        valid_from: '2026-12-17',
+        scheduled: true,
+        guidance: expect.stringMatching(/2026-12-17[\s\S]*as_of[\s\S]*original/i),
+      },
+    ],
+  });
+});
+
+it('accepts DPC detail type code for PCM_DPC acts and returns URN-less not_yet_in_force guidance', async () => {
+  setClockAtLeast('2026-12-06T12:00:00Z');
+  const parsedDetail = JSON.parse(capturedDpcmArt1CoordsToday) as {
+    data: { atto: Parameters<typeof actFromDetail>[0] };
+  };
+  expect(actFromDetail(parsedDetail.data.atto, dpcm)).toMatchObject({
+    type_code: 'PCM_DPC',
+    type: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
+    codice_redazionale: '26G00238',
+    data_gu: '2026-12-03',
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
+    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
+  );
+  const result = await provision({ act: dpcm, provisions: [{ article: '1' }] });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    act: { type_code: 'PCM_DPC', codice_redazionale: '26G00238', data_gu: '2026-12-03' },
+    results: [
+      {
+        address: { article: '1' },
+        status: 'not_found',
+        reason: 'not_yet_in_force',
+        valid_from: '2026-12-18',
+        scheduled: true,
+        guidance: expect.stringContaining('2026-12-18'),
+      },
+    ],
+  });
+  const guidance = (result.data as { results: Array<{ guidance: string }> }).results[0]?.guidance;
+  expect(guidance).toContain('official Normattiva act link');
+  expect(guidance).not.toContain('as_of');
+  expect(guidance).not.toContain('original');
+});
+
+it('still rejects known type-code mismatches and unverified unknown type codes without a matching description', async () => {
+  setClockAtLeast('2026-12-06T12:00:00Z');
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
+    [
+      '/atto/dettaglio-atto',
+      patchDetailAtto(capturedDpcmArt1CoordsToday, { tipoProvvedimentoCodice: 'PLE' }),
+    ],
+  );
+  const knownMismatch = await provision({ act: dpcm, provisions: [{ article: '2' }] });
+  expect(knownMismatch.isError).toBe(true);
+  expect(knownMismatch.data).toMatchObject({
+    error: { data: { reason: 'unexpected_upstream_response' } },
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
+    [
+      '/atto/dettaglio-atto',
+      patchDetailAtto(capturedDpcmArt1CoordsToday, { tipoProvvedimentoDescrizione: null }),
+    ],
+  );
+  const unknownWithoutDesc = await provision({ act: dpcm, provisions: [{ article: '3' }] });
+  expect(unknownWithoutDesc.isError).toBe(true);
+  expect(unknownWithoutDesc.data).toMatchObject({
+    error: { data: { reason: 'unexpected_upstream_response' } },
+  });
+});
+
+it('keeps historical vacatio legis placeholders and genuine 404 misses as article_absent without valid_from', async () => {
+  setClockAtLeast('2026-12-06T12:00:00Z');
+  const dlgs211 = { codice_redazionale: '26G00231', data_gu: '2026-11-21' };
+  const row26G00231 = {
+    codiceRedazionale: '26G00231',
+    dataGU: '2026-11-21',
+    numeroGU: '272',
+    denominazioneAtto: 'DECRETO LEGISLATIVO',
+    descrizioneAtto: 'DECRETO LEGISLATIVO 6 novembre 2026, n. 211',
+    dataEmanazione: '2026-11-06T00:00:00Z',
+    numeroProvvedimento: '211',
+    titoloAtto: '[Attuazione della direttiva (UE) 2024/2853 (26G00231)]',
+  };
+  requests.push(
+    ['/ricerca/avanzata', searchRow(row26G00231)],
+    ['/atto/dettaglio-atto-urn', verbatimJson(capturedDlgs211Art1Urn20261205)],
+    ['/ricerca/avanzata', searchRow(row26G00231)],
+  );
+  const historical = await provision({
+    act: dlgs211,
+    provisions: [{ article: '1' }],
+    as_of: '2026-12-05',
+  });
+  expect(historical.isError).not.toBe(true);
+  expect(historical.data).toMatchObject({
+    results: [{ status: 'not_found', reason: 'article_absent' }],
+  });
+  const histItem = (historical.data as { results: Array<Record<string, unknown>> }).results[0];
+  expect(histItem).not.toHaveProperty('valid_from');
+  expect(histItem).not.toHaveProperty('scheduled');
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00236)],
+    ['/atto/dettaglio-atto-urn', verbatimJson('{"message":"","code":null}', 404)],
+  );
+  const miss404 = await provision({
+    act: l222,
+    provisions: [{ article: '9999' }],
+    as_of: '2026-12-05',
+  });
+  expect(miss404.isError).not.toBe(true);
+  expect(miss404.data).toMatchObject({
+    results: [{ status: 'not_found', reason: 'article_absent' }],
+  });
+  const missItem = (miss404.data as { results: Array<Record<string, unknown>> }).results[0];
+  expect(missItem).not.toHaveProperty('valid_from');
+  expect(missItem).not.toHaveProperty('scheduled');
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00236)],
+    [
+      '/atto/dettaglio-atto',
+      patchDetailAtto(capturedL222Art1CoordsToday, { articoloDataFineVigenza: '99999999' }),
+    ],
+  );
+  const openZero = await provision({ act: l222, provisions: [{ article: '1' }] });
+  expect(openZero.isError).toBe(true);
+  expect(openZero.data).toMatchObject({
+    error: { data: { reason: 'unexpected_upstream_response' } },
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(capturedRow26G00236)],
+    [
+      '/atto/dettaglio-atto',
+      patchDetailAtto(capturedL222Art1CoordsToday, { articoloDataFineVigenza: '99991231' }),
+    ],
+  );
+  const maxYearEnd = await provision({ act: l222, provisions: [{ article: '1' }] });
+  expect(maxYearEnd.isError).not.toBe(true);
+  expect(maxYearEnd.data).toMatchObject({
+    results: [{ status: 'not_found', reason: 'article_absent' }],
+  });
+});
+
+it.each([
+  ['2026-12-06T13:00:00Z', '20261231', '2027-01-01'],
+  ['2026-12-16T12:00:00Z', '20261216', '2026-12-17'],
+  ['2027-02-20T12:00:00Z', '20270228', '2027-03-01'],
+  ['2028-02-20T12:00:00Z', '20280228', '2028-02-29'],
+  ['2028-02-21T12:00:00Z', '20280229', '2028-03-01'],
+] as const)(
+  'rolls vacatio legis end %s -> %s cleanly across calendar boundaries',
+  async (nowIso, endCompact, expectedValidFrom) => {
+    vi.setSystemTime(new Date(nowIso));
+    requests.push(
+      ['/ricerca/avanzata', searchRow(capturedRow26G00236)],
+      [
+        '/atto/dettaglio-atto',
+        patchDetailAtto(capturedL222Art1CoordsToday, { articoloDataFineVigenza: endCompact }),
+      ],
+    );
+    const result = await provision({ act: l222, provisions: [{ article: '1' }] });
+    expect(result.isError).not.toBe(true);
+    expect(result.data).toMatchObject({
+      results: [
+        {
+          status: 'not_found',
+          reason: 'not_yet_in_force',
+          valid_from: expectedValidFrom,
+          scheduled: true,
+        },
+      ],
+    });
+  },
+);
+
+// Verbatim live Normattiva JSON captures.
+const capturedSearchDlgs36 =
+  '{"listaAtti":[{"numeroAtto":"36","numeroAttoAlfanumerico":"36","dataGU":"2023-03-31","numeroGU":"77","codiceRedazionale":"23G00044","titoloAtto":"[Codice dei contratti pubblici in  attuazione  dell\'articolo  1  della legge 21 giugno 2022, n. 78, recante delega al Governo in materia  di contratti pubblici. (23G00044)  ]","giornoProvvedimento":"31","meseProvvedimento":"3","meseProvvedimentoIta":"marzo","meseProvvedimentoEng":"March","annoProvvedimento":"2023","numeroProvvedimento":"36","denominazioneAtto":"DECRETO LEGISLATIVO","numeroSupplemento":"12","tipoSupplemento":"SO","suffissoArticoloSelezionato":1,"subArt1ArticoloSelezionato":0,"hlTitoli":null,"hlArticoli":null,"annoDataGU":"2023","dataGUStr":"31-03-2023","tipoSupplementoIt":" - Suppl. Ordinario n. 12","tipoSupplementoEn":" - Ordinary Suppl. n. 12","dataEmanazione":"2023-03-31T00:00:00Z","descrizioneAtto":"DECRETO LEGISLATIVO 31 marzo 2023, n. 36","dataUltimaModifica":null,"ultimiAttiModificanti":null}],"facetMap":{"anno_provvedimento":[{"codice":"2023","valore":1,"descrizione":"2023"}],"codice_tipo_provvedimento":[{"codice":"PLL","valore":1,"descrizione":"DECRETO LEGISLATIVO"}],"descrizione_emettitore":[{"codice":"---","valore":1,"descrizione":"STATO"}]},"numeroPagine":1,"numeroAttiTrovati":1,"paginaCorrente":1,"numeroElementiPerPagina":0,"message":null,"numeroFileRicerca":0}';
+
+const capturedDlgs36Art50Coords =
+  '{"code":null,"message":null,"data":{"atto":{"titolo":"DECRETO LEGISLATIVO 31 marzo 2023, n. 36","sottoTitolo":"Codice dei contratti pubblici in  attuazione  dell\'articolo  1  della\\nlegge 21 giugno 2022, n. 78, recante delega al Governo in materia  di\\ncontratti pubblici. (23G00044) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_50\\">Art. 50</h2>\\n        <div class=\\"article-heading-akn\\"> Procedure per l\'affidamento</div>\\n        <span class=\\"art-just-text-akn\\">\\n            <br>\\n             \\n            <br>\\n             1. Salvo quanto previsto dagli articoli 62 e 63, le stazioni appaltanti procedono all\'affidamento dei contratti di lavori, servizi e forniture di importo inferiore alle soglie di cui all\'articolo 14 con le seguenti modalit&agrave;: \\n            <br>\\n             a) affidamento diretto per lavori di importo inferiore a 150.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             b) affidamento diretto dei servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo inferiore a 140.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali, anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             c) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per i lavori di importo pari o superiore a 150.000 euro e inferiore a 1 milione di euro; \\n            <br>\\n             d) procedura negoziata senza bando, previa consultazione di almeno dieci operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per lavori di importo pari o superiore a 1 milione di euro e fino alle soglie di cui all\'articolo 14, salva la possibilit&agrave; di ricorrere alle procedure di scelta del contraente di cui alla Parte IV del presente Libro; \\n            <br>\\n             e) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base ad indagini di mercato o tramite elenchi di operatori economici, per l\'affidamento di servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo pari o superiore a 140.000 euro e fino alle soglie di cui all\'articolo 14. \\n            <br>\\n             2. Gli elenchi e le indagini di mercato sono gestiti con le modalit&agrave; previste nell\'allegato II.1. Per la selezione degli operatori da invitare alle procedure negoziate, le stazioni appaltanti non possono utilizzare il sorteggio o altro metodo di estrazione casuale dei nominativi, se non in presenza di situazioni particolari e specificamente motivate, nei casi in cui non risulti praticabile nessun altro metodo di selezione degli operatori. Le stazioni appaltanti pubblicano sul proprio sito istituzionale i nominativi degli operatori consultati nell\'ambito delle procedure di cui al comma 1. \\n            <br>\\n             2-bis. \\n            <div class=\\"ins-akn\\" eId=\\"ins_1\\">((Le stazioni appaltanti pubblicano sul proprio sito l\'avvio di una consultazione ai sensi del comma 1, lettere c), d) ed e).))</div>\\n             \\n            <br>\\n             3. \\n            <div class=\\"ins-akn\\" eId=\\"ins_2\\">((COMMA ABROGATO DAL <a href=\\"http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2024-12-31;209\\" target=\\"_blank\\">D.LGS. 31 DICEMBRE 2024, N. 209</a>))</div>\\n            . \\n            <br>\\n             4. Per gli affidamenti di cui al comma 1, lettere c), d) ed e), le stazioni appaltanti procedono all\'aggiudicazione dei relativi appalti sulla base del criterio dell\'offerta economicamente pi&ugrave; vantaggiosa oppure del prezzo pi&ugrave; basso ad eccezione delle ipotesi di cui all\'articolo 108, comma 2. \\n            <br>\\n             5. Le imprese pubbliche, per i contratti di lavori, forniture e servizi di importo inferiore alle soglie europee di cui all\'articolo 14, rientranti nell\'ambito definito dagli articoli da 146 a 152, applicano la disciplina stabilita nei rispettivi regolamenti, la quale, se i contratti presentano un interesse transfrontaliero certo, deve essere conforme ai principi del Trattato sull\'Unione europea a tutela della concorrenza. Gli altri soggetti di cui all\'articolo 141, comma 1, secondo periodo, applicano la disciplina stabilita nei rispettivi regolamenti, la quale deve essere conforme ai predetti principi del Trattato sull\'Unione europea. \\n            <br>\\n             6. Dopo la verifica dei requisiti dell\'aggiudicatario la stazione appaltante pu&ograve; procedere all\'esecuzione anticipata del contratto; nel caso di mancata stipulazione l\'aggiudicatario ha diritto al rimborso delle spese sostenute per l\'esecuzione dei lavori ordinati dal direttore dei lavori e, nel caso di servizi e forniture, per le prestazioni eseguite su ordine del direttore dell\'esecuzione. \\n            <br>\\n             7. Per i contratti di cui alla presente Parte la stazione appaltante pu&ograve; sostituire il certificato di collaudo o il certificato di verifica di conformit&agrave; con il certificato di regolare esecuzione, rilasciato per i lavori dal direttore dei lavori e per le forniture e i servizi dal RUP o dal direttore dell\'esecuzione, se nominato. Il certificato di regolare esecuzione &egrave; emesso non oltre tre mesi dalla data di ultimazione delle prestazioni oggetto del contratto. \\n            <br>\\n             8. I bandi e gli avvisi di pre-informazione relativi ai contratti di cui alla presente Parte sono pubblicati a livello nazionale con le modalit&agrave; di cui all\'articolo 85, con esclusione della trasmissione del bando di gara all\'Ufficio delle pubblicazioni dell\'Unione europea. \\n            <br>\\n             9. Con le stesse modalit&agrave; di cui al comma 8 &egrave; pubblicato l\'avviso sui risultati delle procedure di affidamento di cui al presente articolo. Nei casi di cui alle lettere c), d) ed e) del comma 1, tale avviso contiene anche l\'indicazione dei soggetti invitati. \\n            <br>\\n            \\n        </span>\\n    </div>","tipoProvvedimentoDescrizione":"DECRETO LEGISLATIVO","tipoProvvedimentoCodice":"PLL","annoProvvedimento":2023,"meseProvvedimento":3,"giornoProvvedimento":31,"numeroProvvedimento":36,"tipoSupplementoCode":"SO","numeroSupplemento":12,"annoGU":2023,"meseGU":3,"giornoGU":31,"numeroGU":77,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"20241231","articoloDataFineVigenza":"99999999","testoInVigore":null},"message":null},"success":true}';
+
+const capturedDlgs36Art50Urn20241230 =
+  '{"code":null,"message":null,"data":{"atto":null,"lista":[{"titolo":"DECRETO LEGISLATIVO 31 marzo 2023, n. 36","sottoTitolo":"Codice dei contratti pubblici in  attuazione  dell\'articolo  1  della\\nlegge 21 giugno 2022, n. 78, recante delega al Governo in materia  di\\ncontratti pubblici. (23G00044) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_50\\">Art. 50</h2>\\n        <div class=\\"article-heading-akn\\"> Procedure per l\'affidamento</div>\\n        <span class=\\"art-just-text-akn\\">\\n            <br>\\n             \\n            <br>\\n             1. Salvo quanto previsto dagli articoli 62 e 63, le stazioni appaltanti procedono all\'affidamento dei contratti di lavori, servizi e forniture di importo inferiore alle soglie di cui all\'articolo 14 con le seguenti modalit&agrave;: \\n            <br>\\n             a) affidamento diretto per lavori di importo inferiore a 150.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             b) affidamento diretto dei servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo inferiore a 140.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali, anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             c) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per i lavori di importo pari o superiore a 150.000 euro e inferiore a 1 milione di euro; \\n            <br>\\n             d) procedura negoziata senza bando, previa consultazione di almeno dieci operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per lavori di importo pari o superiore a 1 milione di euro e fino alle soglie di cui all\'articolo 14, salva la possibilit&agrave; di ricorrere alle procedure di scelta del contraente di cui alla Parte IV del presente Libro; \\n            <br>\\n             e) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base ad indagini di mercato o tramite elenchi di operatori economici, per l\'affidamento di servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo pari o superiore a 140.000 euro e fino alle soglie di cui all\'articolo 14. \\n            <br>\\n             2. Gli elenchi e le indagini di mercato sono gestiti con le modalit&agrave; previste nell\'allegato II.1. Per la selezione degli operatori da invitare alle procedure negoziate, le stazioni appaltanti non possono utilizzare il sorteggio o altro metodo di estrazione casuale dei nominativi, se non in presenza di situazioni particolari e specificamente motivate, nei casi in cui non risulti praticabile nessun altro metodo di selezione degli operatori. Le stazioni appaltanti pubblicano sul proprio sito istituzionale i nominativi degli operatori consultati nell\'ambito delle procedure di cui al comma 1. \\n            <br>\\n             3. In sede di prima applicazione del codice, l\'allegato II.1 &egrave; abrogato a decorrere dalla data di entrata in vigore di un corrispondente regolamento adottato ai sensi dell\'<a href=\\"http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1988-08-23;400~art17-com3\\" target=\\"_blank\\">articolo 17, comma 3, della legge 23 agosto 1988, n. 400</a>, con decreto del Ministro delle infrastrutture e dei trasporti, previo parere dell\'ANAC, che lo sostituisce integralmente anche in qualit&agrave; di allegato al codice. \\n            <br>\\n             4. Per gli affidamenti di cui al comma 1, lettere c), d) ed e), le stazioni appaltanti procedono all\'aggiudicazione dei relativi appalti sulla base del criterio dell\'offerta economicamente pi&ugrave; vantaggiosa oppure del prezzo pi&ugrave; basso ad eccezione delle ipotesi di cui all\'articolo 108, comma 2. \\n            <br>\\n             5. Le imprese pubbliche, per i contratti di lavori, forniture e servizi di importo inferiore alle soglie europee di cui all\'articolo 14, rientranti nell\'ambito definito dagli articoli da 146 a 152, applicano la disciplina stabilita nei rispettivi regolamenti, la quale, se i contratti presentano un interesse transfrontaliero certo, deve essere conforme ai principi del Trattato sull\'Unione europea a tutela della concorrenza. Gli altri soggetti di cui all\'articolo 141, comma 1, secondo periodo, applicano la disciplina stabilita nei rispettivi regolamenti, la quale deve essere conforme ai predetti principi del Trattato sull\'Unione europea. \\n            <br>\\n             6. Dopo la verifica dei requisiti dell\'aggiudicatario la stazione appaltante pu&ograve; procedere all\'esecuzione anticipata del contratto; nel caso di mancata stipulazione l\'aggiudicatario ha diritto al rimborso delle spese sostenute per l\'esecuzione dei lavori ordinati dal direttore dei lavori e, nel caso di servizi e forniture, per le prestazioni eseguite su ordine del direttore dell\'esecuzione. \\n            <br>\\n             7. Per i contratti di cui alla presente Parte la stazione appaltante pu&ograve; sostituire il certificato di collaudo o il certificato di verifica di conformit&agrave; con il certificato di regolare esecuzione, rilasciato per i lavori dal direttore dei lavori e per le forniture e i servizi dal RUP o dal direttore dell\'esecuzione, se nominato. Il certificato di regolare esecuzione &egrave; emesso non oltre tre mesi dalla data di ultimazione delle prestazioni oggetto del contratto. \\n            <br>\\n             8. I bandi e gli avvisi di pre-informazione relativi ai contratti di cui alla presente Parte sono pubblicati a livello nazionale con le modalit&agrave; di cui all\'articolo 85, con esclusione della trasmissione del bando di gara all\'Ufficio delle pubblicazioni dell\'Unione europea. \\n            <br>\\n             9. Con le stesse modalit&agrave; di cui al comma 8 &egrave; pubblicato l\'avviso sui risultati delle procedure di affidamento di cui al presente articolo. Nei casi di cui alle lettere c), d) ed e) del comma 1, tale avviso contiene anche l\'indicazione dei soggetti invitati. \\n            <br>\\n            \\n        </span>\\n    </div>","tipoProvvedimentoDescrizione":"DECRETO LEGISLATIVO","tipoProvvedimentoCodice":"PLL","annoProvvedimento":2023,"meseProvvedimento":3,"giornoProvvedimento":31,"numeroProvvedimento":36,"tipoSupplementoCode":"SO","numeroSupplemento":12,"annoGU":2023,"meseGU":3,"giornoGU":31,"numeroGU":77,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"20230401","articoloDataFineVigenza":"20241230","testoInVigore":null},{"titolo":"DECRETO LEGISLATIVO 31 marzo 2023, n. 36","sottoTitolo":"Ripubblicazione del testo del decreto legislativo 31 marzo  2023,  n.\\n36,  recante:  «Codice   dei   contratti   pubblici   in   attuazione\\ndell\'articolo 1 della legge 21 giugno 2022, n. 78, recante delega  al\\nGoverno in materia di contratti pubblici.», corredato delle  relative\\nnote. (Decreto legislativo pubblicato nel  Supplemento  ordinario  n.\\n12/L alla Gazzetta Ufficiale - Serie generale - n. 77  del  31  marzo\\n2023). (23A02179) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_50\\">Art. 50</h2>\\n        <div class=\\"article-heading-akn\\"> Procedure per l\'affidamento</div>\\n        <span class=\\"art-just-text-akn\\">\\n            <br>\\n             \\n            <br>\\n             1. Salvo quanto previsto dagli articoli 62 e 63, le stazioni appaltanti procedono all\'affidamento dei contratti di lavori, servizi e forniture di importo inferiore alle soglie di cui all\'articolo 14 con le seguenti modalit&agrave;: \\n            <br>\\n             a) affidamento diretto per lavori di importo inferiore a 150.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             b) affidamento diretto dei servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo inferiore a 140.000 euro, anche senza consultazione di pi&ugrave; operatori economici, assicurando che siano scelti soggetti in possesso di documentate esperienze pregresse idonee all\'esecuzione delle prestazioni contrattuali, anche individuati tra gli iscritti in elenchi o albi istituiti dalla stazione appaltante; \\n            <br>\\n             c) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per i lavori di importo pari o superiore a 150.000 euro e inferiore a 1 milione di euro; \\n            <br>\\n             d) procedura negoziata senza bando, previa consultazione di almeno dieci operatori economici, ove esistenti, individuati in base a indagini di mercato o tramite elenchi di operatori economici, per lavori di importo pari o superiore a 1 milione di euro e fino alle soglie di cui all\'articolo 14, salva la possibilit&agrave; di ricorrere alle procedure di scelta del contraente di cui alla Parte IV del presente Libro; \\n            <br>\\n             e) procedura negoziata senza bando, previa consultazione di almeno cinque operatori economici, ove esistenti, individuati in base ad indagini di mercato o tramite elenchi di operatori economici, per l\'affidamento di servizi e forniture, ivi compresi i servizi di ingegneria e architettura e l\'attivit&agrave; di progettazione, di importo pari o superiore a 140.000 euro e fino alle soglie di cui all\'articolo 14. \\n            <br>\\n             2. Gli elenchi e le indagini di mercato sono gestiti con le modalit&agrave; previste nell\'allegato II.1. Per la selezione degli operatori da invitare alle procedure negoziate, le stazioni appaltanti non possono utilizzare il sorteggio o altro metodo di estrazione casuale dei nominativi, se non in presenza di situazioni particolari e specificamente motivate, nei casi in cui non risulti praticabile nessun altro metodo di selezione degli operatori. Le stazioni appaltanti pubblicano sul proprio sito istituzionale i nominativi degli operatori consultati nell\'ambito delle procedure di cui al comma 1. \\n            <br>\\n             3. In sede di prima applicazione del codice, l\'allegato II.1 &egrave; abrogato a decorrere dalla data di entrata in vigore di un corrispondente regolamento adottato ai sensi dell\'<a href=\\"http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1988-08-23;400~art17-com3\\" target=\\"_blank\\">articolo 17, comma 3, della legge 23 agosto 1988, n. 400</a>, con decreto del Ministro delle infrastrutture e dei trasporti, previo parere dell\'ANAC, che lo sostituisce integralmente anche in qualit&agrave; di allegato al codice. \\n            <br>\\n             4. Per gli affidamenti di cui al comma 1, lettere c), d) ed e), le stazioni appaltanti procedono all\'aggiudicazione dei relativi appalti sulla base del criterio dell\'offerta economicamente pi&ugrave; vantaggiosa oppure del prezzo pi&ugrave; basso ad eccezione delle ipotesi di cui all\'articolo 108, comma 2. \\n            <br>\\n             5. Le imprese pubbliche, per i contratti di lavori, forniture e servizi di importo inferiore alle soglie europee di cui all\'articolo 14, rientranti nell\'ambito definito dagli articoli da 146 a 152, applicano la disciplina stabilita nei rispettivi regolamenti, la quale, se i contratti presentano un interesse transfrontaliero certo, deve essere conforme ai principi del Trattato sull\'Unione europea a tutela della concorrenza. Gli altri soggetti di cui all\'articolo 141, comma 1, secondo periodo, applicano la disciplina stabilita nei rispettivi regolamenti, la quale deve essere conforme ai predetti principi del Trattato sull\'Unione europea. \\n            <br>\\n             6. Dopo la verifica dei requisiti dell\'aggiudicatario la stazione appaltante pu&ograve; procedere all\'esecuzione anticipata del contratto; nel caso di mancata stipulazione l\'aggiudicatario ha diritto al rimborso delle spese sostenute per l\'esecuzione dei lavori ordinati dal direttore dei lavori e, nel caso di servizi e forniture, per le prestazioni eseguite su ordine del direttore dell\'esecuzione. \\n            <br>\\n             7. Per i contratti di cui alla presente Parte la stazione appaltante pu&ograve; sostituire il certificato di collaudo o il certificato di verifica di conformit&agrave; con il certificato di regolare esecuzione, rilasciato per i lavori dal direttore dei lavori e per le forniture e i servizi dal RUP o dal direttore dell\'esecuzione, se nominato. Il certificato di regolare esecuzione &egrave; emesso non oltre tre mesi dalla data di ultimazione delle prestazioni oggetto del contratto. \\n            <br>\\n             8. I bandi e gli avvisi di pre-informazione relativi ai contratti di cui alla presente Parte sono pubblicati a livello nazionale con le modalit&agrave; di cui all\'articolo 85, con esclusione della trasmissione del bando di gara all\'Ufficio delle pubblicazioni dell\'Unione europea. \\n            <br>\\n             9. Con le stesse modalit&agrave; di cui al comma 8 &egrave; pubblicato l\'avviso sui risultati delle procedure di affidamento di cui al presente articolo. Nei casi di cui alle lettere c), d) ed e) del comma 1, tale avviso contiene anche l\'indicazione dei soggetti invitati. \\n            <br>\\n            \\n        </span>\\n        <div class=\\"note-akn\\">\\n             Note all\'articolo 50 \\n            <br>\\n             - Per il testo dell\'<a href=\\"http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1988-08-23;400~art17-com3\\" target=\\"_blank\\">articolo 17, comma 3, della legge 23 agosto 1988, n. 400</a>, si veda nelle note all\'art. 13. \\n            <br>\\n            \\n        </div>\\n    </div>","tipoProvvedimentoDescrizione":"DECRETO LEGISLATIVO","tipoProvvedimentoCodice":"PLL","annoProvvedimento":2023,"meseProvvedimento":3,"giornoProvvedimento":31,"numeroProvvedimento":36,"tipoSupplementoCode":"SO","numeroSupplemento":14,"annoGU":2023,"meseGU":4,"giornoGU":13,"numeroGU":87,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"0","articoloDataFineVigenza":"99999999","testoInVigore":null}],"message":"ricerca effettuata con successo"},"success":true}';
+
+const capturedRow26G00236 = {
+  numeroAtto: '222',
+  numeroAttoAlfanumerico: '222',
+  dataGU: '2026-12-02',
+  numeroGU: '281',
+  codiceRedazionale: '26G00236',
+  titoloAtto:
+    "[Disposizioni per l'istituzione di spazi  adibiti  all'allattamento  e alla cura  dei  neonati  presso  istituti  e  luoghi  della  cultura. (26G00236)  ]",
+  giornoProvvedimento: '18',
+  meseProvvedimento: '11',
+  annoProvvedimento: '2026',
+  numeroProvvedimento: '222',
+  denominazioneAtto: 'LEGGE',
+  dataEmanazione: '2026-11-18T00:00:00Z',
+  descrizioneAtto: 'LEGGE 18 novembre 2026, n. 222',
+};
+
+const capturedRow26G00238 = {
+  numeroAtto: '223',
+  numeroAttoAlfanumerico: '223',
+  dataGU: '2026-12-03',
+  numeroGU: '282',
+  codiceRedazionale: '26G00238',
+  titoloAtto:
+    "[Regolamento concernente  modifiche  al  decreto  del  Presidente  del Consiglio  dei  ministri  15  settembre  2017,  n.  169,  recante  la disciplina sull'analisi d'impatto della regolamentazione, la verifica dell'impatto della regolamentazione e la consultazione. (26G00238)  ]",
+  giornoProvvedimento: '14',
+  meseProvvedimento: '10',
+  annoProvvedimento: '2026',
+  numeroProvvedimento: '223',
+  denominazioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
+  dataEmanazione: '2026-10-14T00:00:00Z',
+  descrizioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI 14 ottobre 2026, n. 223',
+};
+
+const capturedL222Art1CoordsToday =
+  '{"code":null,"message":null,"data":{"atto":{"titolo":"LEGGE 18 novembre 2026, n. 222","sottoTitolo":"Disposizioni per l\'istituzione di spazi  adibiti  all\'allattamento  e\\nalla cura  dei  neonati  presso  istituti  e  luoghi  della  cultura.\\n(26G00236) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_1\\">Art. 1</h2>\\n        <span class=\\"art-just-text-akn\\"> NON ANCORA ESISTENTE O VIGENTE\\n            <br>\\n            \\n        </span>\\n    </div>","tipoProvvedimentoDescrizione":"LEGGE","tipoProvvedimentoCodice":"PLE","annoProvvedimento":2026,"meseProvvedimento":11,"giornoProvvedimento":18,"numeroProvvedimento":222,"tipoSupplementoCode":"NO","numeroSupplemento":0,"annoGU":2026,"meseGU":12,"giornoGU":2,"numeroGU":281,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"0","articoloDataFineVigenza":"20261216","testoInVigore":null},"message":null},"success":true}';
+
+const capturedDpcmArt1CoordsToday =
+  '{"code":null,"message":null,"data":{"atto":{"titolo":"DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI 14 ottobre 2026, n. 223","sottoTitolo":"Regolamento concernente  modifiche  al  decreto  del  Presidente  del\\nConsiglio  dei  ministri  15  settembre  2017,  n.  169,  recante  la\\ndisciplina sull\'analisi d\'impatto della regolamentazione, la verifica\\ndell\'impatto della regolamentazione e la consultazione. (26G00238) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_1\\">Art. 1</h2>\\n        <span class=\\"art-just-text-akn\\"> NON ANCORA ESISTENTE O VIGENTE\\n            <br>\\n            \\n        </span>\\n    </div>","tipoProvvedimentoDescrizione":"DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI","tipoProvvedimentoCodice":"DPC","annoProvvedimento":2026,"meseProvvedimento":10,"giornoProvvedimento":14,"numeroProvvedimento":223,"tipoSupplementoCode":"NO","numeroSupplemento":0,"annoGU":2026,"meseGU":12,"giornoGU":3,"numeroGU":282,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"0","articoloDataFineVigenza":"20261217","testoInVigore":null},"message":null},"success":true}';
+
+const capturedDlgs211Art1Urn20261205 =
+  '{"code":null,"message":null,"data":{"atto":{"titolo":"DECRETO LEGISLATIVO 6 novembre 2026, n. 211","sottoTitolo":"Attuazione della direttiva (UE) 2024/2853 del  Parlamento  europeo  e\\ndel Consiglio, del 23 ottobre 2024, sulla responsabilita\'  per  danno\\nda  prodotti  difettosi,  che  abroga  la  direttiva  85/374/CEE  del\\nConsiglio. (26G00231) \\n","articoloHtml":"<div class=\\"bodyTesto\\">\\n        <h2 class=\\"preamble-title-akn\\"></h2>\\n        <h2 class=\\"preamble-end-akn\\"></h2>\\n        <h2 class=\\"article-num-akn\\" id=\\"art_1\\">Art. 1</h2>\\n        <span class=\\"art-just-text-akn\\"> NON ANCORA ESISTENTE O VIGENTE\\n            <br>\\n            \\n        </span>\\n    </div>","tipoProvvedimentoDescrizione":"DECRETO LEGISLATIVO","tipoProvvedimentoCodice":"PLL","annoProvvedimento":2026,"meseProvvedimento":11,"giornoProvvedimento":6,"numeroProvvedimento":211,"tipoSupplementoCode":"NO","numeroSupplemento":0,"annoGU":2026,"meseGU":11,"giornoGU":21,"numeroGU":272,"dataPubblicazioneInGazzetta":null,"articoloDataInizioVigenza":"0","articoloDataFineVigenza":"20261205","testoInVigore":null},"lista":null,"message":"ricerca effettuata con successo"},"success":true}';

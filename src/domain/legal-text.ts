@@ -58,7 +58,7 @@ type ProvisionSelection =
 const articleLabel =
   /^(?:\(\(\s*)?art(?:icolo)?\.?\s+(\d+(?:(?:\s*-\s*|\s+)(?:bis|ter|quater|quinquies|sexies|septies|octies|novies|decies|[a-z]+decies|vicies))?)(?![\w-])/i;
 const commaLabel = /^(?:\(\(\s*)?(\d+(?:\s*-\s*[a-z]+)?)(?:[.)]|(?=\s*\)\)))/i;
-const letterLabel = /^(?:\(\(\s*)?([a-z]+(?:\s*-\s*[a-z]+)?)\)/i;
+const letterLabel = /^(?:\(\(\s*)?([a-z]+(?:\s*-\s*[a-z]+)?)\)(?!\))/i;
 const labelPatterns = { article: articleLabel, comma: commaLabel, letter: letterLabel };
 
 /** Extract a verified legal label from a printed number or amendment line. */

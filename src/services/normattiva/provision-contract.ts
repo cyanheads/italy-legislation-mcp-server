@@ -116,10 +116,22 @@ const provisionResult = z
           .literal('not_found')
           .describe('The requested date or provision could not be matched.'),
         reason: z
-          .enum(['article_absent', 'selector_absent', 'date_before_publication'])
+          .enum([
+            'article_absent',
+            'selector_absent',
+            'date_before_publication',
+            'not_yet_in_force',
+          ])
           .describe(
-            'Whether the article is absent, the narrower selector is absent, or the date precedes publication.',
+            'Whether the article is absent, the narrower selector is absent, the date precedes publication, or the article is not yet in force.',
           ),
+        valid_from: isoDateSchema
+          .optional()
+          .describe('First day of scheduled validity when reason is not_yet_in_force.'),
+        scheduled: z
+          .boolean()
+          .optional()
+          .describe('Whether scheduled validity starts after today in Rome.'),
       })
       .describe('The requested provision or version was not found.'),
     z

@@ -14,6 +14,7 @@ type Element = DefaultTreeAdapterTypes.Element;
 const maxHtmlBytes = 4 * 1024 * 1024;
 const maxHtmlDepth = 256;
 const maxHtmlNodes = 50_000;
+const ignoredTags = new Set(['script', 'style', 'template']);
 
 function invalidArticle(message: string): McpError {
   return new McpError(JsonRpcErrorCode.SerializationError, message, {
@@ -68,7 +69,7 @@ function idOf(node: Element): string | undefined {
 
 function nested(node: HtmlNode): (LegalNode | string)[] {
   if ('value' in node) return [markupText(node.value)];
-  if (!isElement(node) || ['script', 'style', 'template'].includes(node.tagName)) return [];
+  if (!isElement(node) || ignoredTags.has(node.tagName)) return [];
   const kind = hasClass(node, 'art-comma-div-akn')
     ? 'comma'
     : ['art-lettera-div-akn', 'art-letter-div-akn', 'art-point-div-akn', 'point-akn'].some((name) =>
@@ -159,18 +160,60 @@ function expand(nodes: HtmlNode[]): (LegalNode | string)[] {
   });
 }
 
+const dottedComma = /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+)?\.(?=\s|$)/i;
+
 function attachmentText(node: HtmlNode): string {
   if ('value' in node)
     return node.value
       .split(/\r\n?|\n/)
       .map(markupText)
       .join('\n');
-  if (!isElement(node) || ['script', 'style', 'template'].includes(node.tagName)) return '';
+  if (!isElement(node) || ignoredTags.has(node.tagName)) return '';
   return markupElement(
     node.tagName,
     node.childNodes.map(attachmentText).join(''),
     Object.fromEntries(node.attrs.map(({ name, value }) => [name, value])),
   );
+}
+
+function justText(node: HtmlNode): string {
+  if ('value' in node) return markupText(node.value);
+  if (!isElement(node) || ignoredTags.has(node.tagName)) return '';
+  return markupElement(
+    node.tagName,
+    node.childNodes.map(justText).join(''),
+    Object.fromEntries(node.attrs.map(({ name, value }) => [name, value])),
+  );
+}
+
+/** Parse <br>-separated commi and nested letters in art-just-text-akn without splitting on raw HTML newlines. */
+function plainArticleText(node: Element): (LegalNode | string)[] {
+  const lines = node.childNodes.map(justText).join('').split('\n');
+  const parts: (LegalNode | string)[] = [];
+  let comma: LegalNode | undefined;
+  let letter: LegalNode | undefined;
+  let quoteDepth = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (quoteDepth === 0) {
+      const commaNumber = dottedComma.test(line) ? legalLabel('comma', line) : undefined;
+      const letterNumber = !commaNumber && comma ? legalLabel('letter', line) : undefined;
+      if (commaNumber) {
+        comma = { kind: 'comma', label: `${commaNumber}.`, labelInText: true, children: [] };
+        parts.push(comma);
+        letter = undefined;
+      } else if (comma && letterNumber) {
+        letter = { kind: 'letter', label: `${letterNumber})`, labelInText: true, children: [] };
+        comma.children.push(letter);
+      }
+    }
+    (letter?.children ?? comma?.children ?? parts).push(`${line}\n`);
+    for (const ch of line) {
+      if (ch === '«') quoteDepth++;
+      else if (ch === '»' && quoteDepth > 0) quoteDepth--;
+    }
+  }
+  return parts;
 }
 
 /** Preserve source line boundaries, and use only explicit numbered lines as selectors. */
@@ -197,10 +240,7 @@ function plainAttachment(node: Element): (LegalNode | string)[] {
       continue;
     }
     if (line) canReadHeading = false;
-    const commaNumber =
-      article && /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+)?\.(?=\s|$)/i.test(line)
-        ? legalLabel('comma', line)
-        : undefined;
+    const commaNumber = article && dottedComma.test(line) ? legalLabel('comma', line) : undefined;
     const letterNumber = comma && legalLabel('letter', line);
     if (article && commaNumber) {
       comma = { kind: 'comma', label: `${commaNumber}.`, labelInText: true, children: [] };
@@ -334,6 +374,10 @@ export function parseArticleHtml(html: string): LegalNode {
           tree.children.push(section);
         }
         section = tree;
+        continue;
+      }
+      if (hasClass(node, 'art-just-text-akn') && section.kind === 'article') {
+        section.children.push(...plainArticleText(node));
         continue;
       }
       if (hasClass(node, 'attachment-just-text')) {

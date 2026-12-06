@@ -12,6 +12,7 @@ import { listVersionsTool } from '@/mcp-server/tools/definitions/list-versions.t
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import { searchActsTool } from '@/mcp-server/tools/definitions/search-acts.tool.js';
 import { trackChangesTool } from '@/mcp-server/tools/definitions/track-changes.tool.js';
+import { readFixture } from '../helpers/fixtures.js';
 import { exportZip } from './export-fixture.js';
 
 const coordinates = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
@@ -671,6 +672,84 @@ describe('MCP provision contract', () => {
       ],
     });
   });
+
+  it('selects suffixed letter e-bis from captured TUIR art. 10 via both structured and string selectors', async () => {
+    const tuirRow = {
+      codiceRedazionale: '086G0917',
+      dataGU: '1986-12-31',
+      denominazioneAtto: 'DECRETO DEL PRESIDENTE DELLA REPUBBLICA',
+      descrizioneAtto: 'DECRETO DEL PRESIDENTE DELLA REPUBBLICA 22 dicembre 1986, n. 917',
+      dataEmanazione: '1986-12-22',
+    };
+    const tuirHtml = readFixture('normattiva-tuir-art10.html');
+    exchanges.push(
+      [
+        '/ricerca/avanzata',
+        page([tuirRow]),
+        {
+          denominazioneAtto: 'DECRETO DEL PRESIDENTE DELLA REPUBBLICA',
+          numeroProvvedimento: 917,
+          annoProvvedimento: 1986,
+        },
+      ],
+      [
+        '/atto/dettaglio-atto-urn',
+        Response.json({
+          data: {
+            atto: {
+              titolo: tuirRow.descrizioneAtto,
+              tipoProvvedimentoCodice: 'PPR',
+              annoProvvedimento: 1986,
+              meseProvvedimento: 12,
+              giornoProvvedimento: 22,
+              numeroProvvedimento: 917,
+              codiceRedazionale: tuirRow.codiceRedazionale,
+              dataGU: tuirRow.dataGU,
+              articoloHtml: tuirHtml,
+              articoloDataInizioVigenza: '20240101',
+              articoloDataFineVigenza: '99999999',
+            },
+          },
+        }),
+        {
+          urn: 'urn:nir:stato:decreto.del.presidente.della.repubblica:1986-12-22;917~art10!vig=2024-07-13',
+        },
+      ],
+    );
+    const result = success(
+      await advance(
+        runToolContract(getProvisionTool, {
+          act: 'TUIR',
+          provisions: [
+            { article: '10', comma: '1', letter: 'e-bis' },
+            'art. 10, comma 1, lettera e-bis',
+          ],
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      act: { codice_redazionale: '086G0917', data_gu: '1986-12-31' },
+      results: [
+        {
+          address: { article: '10', comma: '1', letter: 'e-bis' },
+          status: 'found',
+          label: 'Art. 10',
+          text_markdown: expect.stringMatching(
+            /^e-bis\) i contributi versati alle forme pensionistiche complementari/,
+          ),
+        },
+        {
+          address: { article: '10', comma: '1', letter: 'e-bis' },
+          status: 'found',
+          label: 'Art. 10',
+          text_markdown: expect.stringMatching(
+            /^e-bis\) i contributi versati alle forme pensionistiche complementari/,
+          ),
+        },
+      ],
+      unprocessed: [],
+    });
+  });
 });
 
 describe('MCP change and reference contracts', () => {
@@ -925,6 +1004,7 @@ describe('MCP act and lifecycle contracts', () => {
       'export_identity_mismatch',
       'italylaw_lookup_citation',
     );
+    expect(text(result)).toContain('italylaw_get_provision');
   });
 
   it('resumes a pending act through the versions tool and uses the same verified ZIP for nested text', async () => {

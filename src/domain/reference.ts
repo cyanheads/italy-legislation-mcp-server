@@ -111,12 +111,11 @@ function codeAliases(spellings: string[], identity: Omit<CodeAlias, 'alias'>): C
 
 /** Code names refer to the enacting acts and verified article locations. */
 export const CODE_ALIASES: readonly CodeAlias[] = [
-  {
-    alias: 'Cost.',
+  ...codeAliases(['Cost.', 'Costituzione della Repubblica Italiana'], {
     label: 'Costituzione',
     type_code: CONSTITUTION.type_code,
     enacted_on: CONSTITUTION.enacted_on,
-  },
+  }),
   ...codeAliases(['c.c.', 'cod. civ.'], {
     label: 'Codice civile',
     type_code: 'PRD',

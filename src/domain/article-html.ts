@@ -5,6 +5,7 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { type DefaultTreeAdapterTypes, parseFragment } from 'parse5';
+import { legalSuffixSchema } from './contracts.js';
 import { markupElement, markupText } from './legal-markup.js';
 import { type LegalNode, legalLabel } from './legal-text.js';
 
@@ -113,6 +114,24 @@ function nested(node: HtmlNode): (LegalNode | string)[] {
       },
     ];
   }
+  if (hasClass(node, 'pointedList-rest-akn')) {
+    const children = expand(node.childNodes);
+    const printed = children.find(
+      (child): child is string => typeof child === 'string' && child.trim().length > 0,
+    );
+    const inferred = printed && legalLabel('letter', printed);
+    if (!inferred) return children;
+    const id = idOf(node);
+    return [
+      {
+        kind: 'letter',
+        label: `${inferred})`,
+        labelInText: true,
+        ...(id && { id }),
+        children,
+      },
+    ];
+  }
   const children = expand(node.childNodes);
   const attributes = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
   const rendered: (LegalNode | string)[] = [];
@@ -151,7 +170,10 @@ function expand(nodes: HtmlNode[]): (LegalNode | string)[] {
       ['div', 'span', 'ul', 'ol'].includes(node.tagName) &&
       !node.attrs.some(
         ({ name, value }) =>
-          name === 'class' && /\bart-(?:comma|lettera?|point)-div-akn\b|\bpoint-akn\b/.test(value),
+          name === 'class' &&
+          /\bart-(?:comma|lettera?|point)-div-akn\b|\bpoint-akn\b|\bpointedList-rest-akn\b/.test(
+            value,
+          ),
       )
     ) {
       return expand(node.childNodes);
@@ -161,6 +183,58 @@ function expand(nodes: HtmlNode[]): (LegalNode | string)[] {
 }
 
 const dottedComma = /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+)?\.(?=\s|$)/i;
+const suffixRank = new Map<string, number>(
+  legalSuffixSchema.options.map((suffix, index) => [suffix, index]),
+);
+
+interface ParsedCommaLabel {
+  base: number;
+  rawBase: string;
+  suffixRank?: number;
+}
+
+function parseCommaLabel(label: string): ParsedCommaLabel | undefined {
+  const [rawBase, rawSuffix, extra] = label.split('-');
+  if (!rawBase || extra !== undefined || !/^\d+$/.test(rawBase)) return undefined;
+  const base = Number(rawBase);
+  if (rawSuffix === undefined) return { base, rawBase };
+  const rank = suffixRank.get(rawSuffix);
+  return rank === undefined ? undefined : { base, rawBase, suffixRank: rank };
+}
+
+function isContiguousCommi(labels: string[]): boolean {
+  let previous: ParsedCommaLabel | undefined;
+  for (const label of labels) {
+    const current = parseCommaLabel(label);
+    if (!current) return false;
+    if (!previous) {
+      if (
+        (current.rawBase !== '01' && current.rawBase !== '1') ||
+        current.suffixRank !== undefined
+      ) {
+        return false;
+      }
+      previous = current;
+      continue;
+    }
+    const sameBaseNextSuffix =
+      current.rawBase === previous.rawBase &&
+      current.suffixRank !== undefined &&
+      (previous.suffixRank === undefined || current.suffixRank > previous.suffixRank);
+    const nextLeadingZero =
+      previous.rawBase.startsWith('0') &&
+      current.suffixRank === undefined &&
+      (current.rawBase === `0${previous.base + 1}` || current.rawBase === '1');
+    const nextInteger =
+      !previous.rawBase.startsWith('0') &&
+      !current.rawBase.startsWith('0') &&
+      current.suffixRank === undefined &&
+      current.base === previous.base + 1;
+    if (!sameBaseNextSuffix && !nextLeadingZero && !nextInteger) return false;
+    previous = current;
+  }
+  return true;
+}
 
 function attachmentText(node: HtmlNode): string {
   if ('value' in node)
@@ -190,17 +264,22 @@ function justText(node: HtmlNode): string {
 function plainArticleText(node: Element): (LegalNode | string)[] {
   const lines = node.childNodes.map(justText).join('').split('\n');
   const parts: (LegalNode | string)[] = [];
+  const commaLabels: string[] = [];
   let comma: LegalNode | undefined;
   let letter: LegalNode | undefined;
-  let quoteDepth = 0;
+  let guillemetDepth = 0;
+  let curlyDepth = 0;
+  let asciiQuoteOpen = false;
+  let unbalancedQuotes = false;
   for (const raw of lines) {
     const line = raw.trim();
-    if (quoteDepth === 0) {
+    if (guillemetDepth === 0 && curlyDepth === 0 && !asciiQuoteOpen) {
       const commaNumber = dottedComma.test(line) ? legalLabel('comma', line) : undefined;
       const letterNumber = !commaNumber && comma ? legalLabel('letter', line) : undefined;
       if (commaNumber) {
         comma = { kind: 'comma', label: `${commaNumber}.`, labelInText: true, children: [] };
         parts.push(comma);
+        commaLabels.push(commaNumber);
         letter = undefined;
       } else if (comma && letterNumber) {
         letter = { kind: 'letter', label: `${letterNumber})`, labelInText: true, children: [] };
@@ -209,9 +288,28 @@ function plainArticleText(node: Element): (LegalNode | string)[] {
     }
     (letter?.children ?? comma?.children ?? parts).push(`${line}\n`);
     for (const ch of line) {
-      if (ch === '«') quoteDepth++;
-      else if (ch === '»' && quoteDepth > 0) quoteDepth--;
+      if (ch === '«') guillemetDepth++;
+      else if (ch === '»') {
+        if (guillemetDepth > 0) guillemetDepth--;
+        else unbalancedQuotes = true;
+      } else if (ch === '“') curlyDepth++;
+      else if (ch === '”') {
+        if (curlyDepth > 0) curlyDepth--;
+        else unbalancedQuotes = true;
+      } else if (ch === '"') {
+        asciiQuoteOpen = !asciiQuoteOpen;
+      }
     }
+  }
+  if (
+    commaLabels.length > 0 &&
+    (unbalancedQuotes ||
+      guillemetDepth !== 0 ||
+      curlyDepth !== 0 ||
+      asciiQuoteOpen ||
+      !isContiguousCommi(commaLabels))
+  ) {
+    return lines.map((raw) => `${raw.trim()}\n`);
   }
   return parts;
 }

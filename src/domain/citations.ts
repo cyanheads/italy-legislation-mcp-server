@@ -40,7 +40,10 @@ const commaToken = new RegExp(
   `\\b(?:comm[ai]|co\\.)\\s*(${commaLabel}(?:(?:\\.\\.|-)${commaLabel})?)\\b`,
   'i',
 );
-const letterToken = /\b(?:lettera|lett\.?)\s*([a-z]+)\b\)?/i;
+const letterToken = new RegExp(
+  `\\b(?:lettera|lett\\.?)\\s*([a-z]+(?:[- ](?:${suffix}))?)\\b\\)?`,
+  'i',
+);
 const annexToken = /\ball(?:egato|\.)\s*(?:n\.?\s*)?(\d+)\b/i;
 const articleOnly = new RegExp(`^${articleLabel}$`, 'i');
 const leadingBareArticle = new RegExp(
@@ -52,11 +55,25 @@ function commaSelector(label: string | undefined): string | undefined {
   return label?.toLowerCase().replace(/(\d)\s*([a-z])/g, '$1-$2');
 }
 
+function letterSelector(label: string | undefined): string | undefined {
+  return label?.toLowerCase().replace(/\s+/g, '-');
+}
+
+function trimRightSeparators(value: string, extra: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value[end - 1] ?? '';
+    if (!/\s/.test(ch) && !extra.includes(ch)) break;
+    end--;
+  }
+  return value.slice(0, end);
+}
+
 function stripConnectors(value: string): string {
-  return value
-    .trim()
-    .replace(/^([,;:.\s]|\b(?:di|del|dello|della|dei|degli|delle)\b|\bdell['’])+/i, '')
-    .replace(/[,;:.\s]+$/, '');
+  return trimRightSeparators(
+    value.trim().replace(/^([,;:.\s]|\b(?:di|del|dello|della|dei|degli|delle)\b|\bdell['’])+/i, ''),
+    ',;:.',
+  );
 }
 
 function splitProvision(value: string): {
@@ -82,7 +99,7 @@ function splitProvision(value: string): {
     suffix: article[2]?.toLowerCase(),
     annex,
     comma: commaSelector(comma?.[1]),
-    letter: letter?.[1]?.toLowerCase(),
+    letter: letterSelector(letter?.[1]),
   });
   for (const match of [article, annexTokenMatch, comma, letter]) {
     if (match) value = value.replace(match[0], ' ');
@@ -117,7 +134,7 @@ export function parseProvisionAddress(
 }
 
 const urnGrammar = new RegExp(
-  `^urn:nir:stato:([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
+  `^urn:nir:stato:([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+(?:-(?:${suffix}))?))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
 );
 
 function parseUrn(value: string): ParsedCitation {
@@ -254,26 +271,159 @@ const months = [
   'novembre',
   'dicembre',
 ];
-const longCitation = new RegExp(
-  `^(.*?)(\\d{1,2}|1[°º])\\s+(${months.join('|')})\\s+(\\d{4})(?:\\s*,?\\s*(?:n(?:umero)?\\.?\\s*)?(\\d+))?$`,
-  'i',
-);
-const yearCitation = /^(.+?\bn(?:umero)?\.?\s*)(\d+)\s+del\s+(\d{4})$/i;
+const monthNumbers = new Map(months.map((name, index) => [name, index + 1]));
+
+function trimRightIndex(value: string, end: number): number {
+  while (end > 0 && /\s/.test(value[end - 1] ?? '')) end--;
+  return end;
+}
+
+function readTrailingToken(
+  value: string,
+  end: number,
+): { token: string; start: number } | undefined {
+  const stop = trimRightIndex(value, end);
+  let start = stop;
+  while (start > 0 && !/\s/.test(value[start - 1] ?? '')) start--;
+  return start < stop ? { token: value.slice(start, stop), start } : undefined;
+}
+
+function readTrailingDigits(
+  value: string,
+  end: number,
+): { digits: string; start: number } | undefined {
+  let start = end;
+  while (start > 0) {
+    const code = value.charCodeAt(start - 1);
+    if (code < 48 || code > 57) break;
+    start--;
+  }
+  return start < end ? { digits: value.slice(start, end), start } : undefined;
+}
+
+/** Match an optional trailing "n." / "numero" marker in O(1) by inspecting only the tail. */
+function trailingNumberMarkerLength(value: string, end: number): number {
+  const tail = value.slice(Math.max(0, end - 8), end);
+  return /\b(n(?:umero)?\.?)$/i.exec(tail)?.[1]?.length ?? 0;
+}
+
+function readTrailingNumber(
+  value: string,
+  end: number,
+  attachedSeparator: ',' | '.',
+): { digits: string; prefixEnd: number } | undefined {
+  const num = readTrailingDigits(value, end);
+  if (!num) return undefined;
+  const trimmedEnd = trimRightIndex(value, num.start);
+  const markerLen = trailingNumberMarkerLength(value, trimmedEnd);
+  if (markerLen > 0) return { digits: num.digits, prefixEnd: trimmedEnd - markerLen };
+  if (trimmedEnd < num.start || value[trimmedEnd - 1] === attachedSeparator) {
+    return { digits: num.digits, prefixEnd: trimmedEnd };
+  }
+  return undefined;
+}
+
+interface ItalianDateParts {
+  day: string;
+  month: number;
+  prefixEnd: number;
+  year: string;
+}
+
+/** Match "<day> <month> <yyyy>" ending at `end` in linear time without regex backtracking. */
+function readTrailingItalianDate(value: string, end: number): ItalianDateParts | undefined {
+  const yearTok = readTrailingToken(value, end);
+  if (!yearTok || !/^\d{4}$/.test(yearTok.token)) return undefined;
+  const monthTok = readTrailingToken(value, yearTok.start);
+  const month = monthTok ? monthNumbers.get(monthTok.token.toLowerCase()) : undefined;
+  if (!monthTok || !month) return undefined;
+  const dayTok = readTrailingToken(value, monthTok.start);
+  if (!dayTok) return undefined;
+  let daySplit = 0;
+  for (let i = dayTok.token.length - 1; i >= 0; i--) {
+    const ch = dayTok.token[i];
+    if (ch === '.' || ch === ',' || ch === ';') {
+      daySplit = i + 1;
+      break;
+    }
+  }
+  const day = dayTok.token.slice(daySplit);
+  if (!/^(?:\d{1,2}|1[°º])$/.test(day)) return undefined;
+  return { day, month, year: yearTok.token, prefixEnd: dayTok.start + daySplit };
+}
+
+interface ParsedDateCitation {
+  day?: string;
+  month?: number;
+  number?: string;
+  type: string;
+  year: string;
+}
+
+/** Parse "<type> [n.|numero] <number> del <d month yyyy>" and "<type> [n.|numero] <number> del <yyyy>". */
+function parseDelCitation(value: string): ParsedDateCitation | undefined {
+  const date = readTrailingItalianDate(value, value.length);
+  let year: string;
+  let delEnd: number;
+  if (date) {
+    year = date.year;
+    delEnd = date.prefixEnd;
+  } else {
+    const yearTok = readTrailingToken(value, value.length);
+    if (!yearTok || !/^\d{4}$/.test(yearTok.token)) return undefined;
+    year = yearTok.token;
+    delEnd = yearTok.start;
+  }
+  const delTok = readTrailingToken(value, delEnd);
+  if (delTok?.token.toLowerCase() !== 'del') return undefined;
+
+  const num = readTrailingNumber(value, trimRightIndex(value, delTok.start), '.');
+  if (!num) return undefined;
+  const type = trimRightSeparators(value.slice(0, num.prefixEnd), ',;');
+  if (!type) return undefined;
+  return {
+    type,
+    number: num.digits,
+    year,
+    ...(date ? { day: date.day, month: date.month } : {}),
+  };
+}
+
+/** Parse "<type> <d month yyyy>[, [n.|numero] <number>]". */
+function parseLongCitation(value: string): ParsedDateCitation | undefined {
+  const num = readTrailingNumber(value, value.length, ',');
+  if (num) {
+    let dateEnd = trimRightIndex(value, num.prefixEnd);
+    if (dateEnd > 0 && value[dateEnd - 1] === ',') dateEnd = trimRightIndex(value, dateEnd - 1);
+    const date = readTrailingItalianDate(value, dateEnd);
+    if (date) {
+      return {
+        type: value.slice(0, date.prefixEnd),
+        day: date.day,
+        month: date.month,
+        year: date.year,
+        number: num.digits,
+      };
+    }
+  }
+  const date = readTrailingItalianDate(value, value.length);
+  if (!date) return undefined;
+  return {
+    type: value.slice(0, date.prefixEnd),
+    day: date.day,
+    month: date.month,
+    year: date.year,
+  };
+}
 
 function shortCitation(value: string) {
   const slash = value.lastIndexOf('/');
   if (slash < 0) return;
   const year = value.slice(slash + 1).trimStart();
   if (!/^(?:\d{2}|\d{4})$/.test(year)) return;
-  const prefix = value.slice(0, slash).trimEnd();
-  let start = prefix.length;
-  while (start > 0) {
-    const digit = prefix.charCodeAt(start - 1);
-    if (digit < 48 || digit > 57) break;
-    start--;
-  }
-  if (start === prefix.length) return;
-  return { type: prefix.slice(0, start), number: prefix.slice(start), year };
+  const num = readTrailingDigits(value, trimRightIndex(value, slash));
+  if (!num) return;
+  return { type: value.slice(0, num.start), number: num.digits, year };
 }
 
 function normalizeNumber(label: string): string {
@@ -301,30 +451,27 @@ function italianAct(value: string): ParsedCitation {
       ...(urn ? { urn } : {}),
     };
   }
-  const long = longCitation.exec(value);
-  const byYear = long ? undefined : yearCitation.exec(value);
-  const short = long || byYear ? undefined : shortCitation(value);
-  if (!long && !byYear && !short) return { kind: 'unrecognized_citation' };
-  const typeLabel = (long?.[1] ?? byYear?.[1] ?? short?.type ?? '')
-    .replace(/\bn(?:umero)?\.?\s*$/i, '')
-    .replace(/[,;\s]+$/, '');
+  const dated = parseDelCitation(value) ?? parseLongCitation(value);
+  const short = dated ? undefined : shortCitation(value);
+  if (!dated && !short) return { kind: 'unrecognized_citation' };
+  const rawType = (dated?.type ?? short?.type ?? '').trimEnd();
+  const markerLen = short ? trailingNumberMarkerLength(rawType, rawType.length) : 0;
+  const typeLabel = trimRightSeparators(
+    markerLen > 0 ? rawType.slice(0, rawType.length - markerLen) : rawType,
+    ',;',
+  );
   const type = typeLabel ? findActType(typeLabel) : undefined;
   if (typeLabel && !type) return { kind: 'unrecognized_citation' };
   const shortYear = short?.year.length === 2;
-  const year = shortYear
-    ? 1900 + Number(short.year)
-    : Number(long?.[4] ?? byYear?.[3] ?? short?.year);
-  const label = long?.[5] ?? byYear?.[2] ?? short?.number;
+  const year = shortYear ? 1900 + Number(short.year) : Number(dated?.year ?? short?.year);
+  const label = dated?.number ?? short?.number;
   const number = label ? normalizeNumber(label) : undefined;
   if (!year || number === '0' || (!number && type?.code !== 'COS'))
     return { kind: 'unrecognized_citation' };
-  const month = long?.[3]?.toLowerCase();
-  const day = long?.[2]?.replace(/[°º]$/, '').padStart(2, '0');
+  const day = dated?.day?.replace(/[°º]$/, '').padStart(2, '0');
   const result =
-    long && month
-      ? isoDateSchema.safeParse(
-          `${long[4]}-${String(months.indexOf(month) + 1).padStart(2, '0')}-${day}`,
-        )
+    dated?.month && day
+      ? isoDateSchema.safeParse(`${dated.year}-${String(dated.month).padStart(2, '0')}-${day}`)
       : undefined;
   if (result && !result.success) return { kind: 'unrecognized_citation' };
   return {

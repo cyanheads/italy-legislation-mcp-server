@@ -7,6 +7,7 @@ import { extractEuReferences } from '@/domain/celex.js';
 import { parseCitation, parseProvisionAddress } from '@/domain/citations.js';
 import { dateSelectionSchema, resolveDateSelection, romeToday } from '@/domain/contracts.js';
 import { ACT_TYPES, articleUrn, findActType, normattivaEli } from '@/domain/reference.js';
+import { assertLinearTime } from '../helpers/linear-time.js';
 
 describe('Italian citations', () => {
   it.each(['°', 'º'])('recognizes first-day ordinal %s in a written citation', (mark) => {
@@ -81,12 +82,124 @@ describe('Italian citations', () => {
     expect(parseCitation(citation)).toEqual(parseCitation(canonical));
   });
 
-  it.each(['legge n. 241 del 90', 'legge n. 0 del 1990', 'legge n. 241 del 0000'])(
-    'rejects malformed year citations such as %s',
-    (citation) => {
-      expect(parseCitation(citation)).toEqual({ kind: 'unrecognized_citation' });
+  it.each([
+    'legge n. 241 del 90',
+    'legge 241 del 90',
+    'legge n. 0 del 1990',
+    'legge 0 del 1990',
+    'legge n. 241 del 0000',
+    'legge n. 241 del 31 febbraio 1990',
+    'legge n. 241 del 21° dicembre 1990',
+    '241 del 1990',
+    'n. 241 del 1990',
+    'L. 7 agosto 1990.241',
+    'legge241 del 1990',
+  ])('rejects malformed year or date citations such as %s', (citation) => {
+    expect(parseCitation(citation)).toEqual({ kind: 'unrecognized_citation' });
+  });
+
+  it.each([
+    ['L. n. 241 del 7 agosto 1990', 'L. 7 agosto 1990, n. 241'],
+    ['D.Lgs. n. 36 del 31 marzo 2023', 'D.Lgs. 31 marzo 2023, n. 36'],
+    ['L. n. 898 del 1° dicembre 1970', 'L. 1° dicembre 1970, n. 898'],
+    ['L. n. 898 del 1º dicembre 1970', 'L. 1º dicembre 1970, n. 898'],
+    ['L. 241 del 7 agosto 1990', 'L. 7 agosto 1990, n. 241'],
+    ['legge numero 0241 del 7 agosto 1990', 'L. 7 agosto 1990, n. 241'],
+    ['L. n.241 del 7 agosto 1990', 'L. 7 agosto 1990, n. 241'],
+    ['legge 241 del 1990', 'L. 241/1990'],
+    ['D.Lgs. 36 del 2023', 'D.Lgs. 36/2023'],
+    ['D.Lgs.36 del 2023', 'D.Lgs. 36/2023'],
+    ['L.241 del 1990', 'L. 241/1990'],
+    ['D.Lgs.36 del 31 marzo 2023', 'D.Lgs. 31 marzo 2023, n. 36'],
+    ['L.241 del 7 agosto 1990', 'L. 7 agosto 1990, n. 241'],
+    ['D.Lgs. n.196 del 2003', 'D.Lgs. 196/2003'],
+    ['D10 5 del 1990', 'D10 5/1990'],
+    ['3NA 5 del 1990', '3NA 5/1990'],
+    ['RDL 1796 del 1925', 'RDL 1796/1925'],
+    ['R.D.L. 1796 del 1925', 'R.D.L. 1796/1925'],
+  ])(
+    'parses number-before-date and omitted-n. form %s identically to %s',
+    (citation, canonical) => {
+      expect(parseCitation(canonical).kind).toBe('citation');
+      expect(parseCitation(citation)).toEqual(parseCitation(canonical));
     },
   );
+
+  it('resolves Costituzione della Repubblica Italiana alongside Cost. and Costituzione', () => {
+    const expected = {
+      kind: 'citation',
+      year: 1947,
+      enacted_on: '1947-12-27',
+      type: { code: 'COS', label: 'COSTITUZIONE', urn_token: 'costituzione' },
+      urn: 'urn:nir:stato:costituzione:1947-12-27',
+    };
+    expect(parseCitation('Cost.')).toEqual(expected);
+    expect(parseCitation('Costituzione')).toEqual(expected);
+    expect(parseCitation('Costituzione della Repubblica Italiana')).toEqual(expected);
+    expect(parseCitation('art. 117 della Costituzione della Repubblica Italiana')).toEqual({
+      ...expected,
+      provision: { article: '117' },
+    });
+    expect(parseCitation('Costituzione 27 dicembre 1947')).toMatchObject({
+      kind: 'citation',
+      year: 1947,
+      enacted_on: '1947-12-27',
+      type: { code: 'COS' },
+    });
+  });
+
+  it('accepts suffixed letters in structured addresses, prose selectors, citations, and URNs without eating connectors', () => {
+    expect(parseProvisionAddress({ article: '10', comma: '1', letter: 'e-bis' })).toEqual({
+      article: '10',
+      comma: '1',
+      letter: 'e-bis',
+    });
+    expect(parseProvisionAddress('art. 10, comma 1, lettera e-bis')).toEqual({
+      article: '10',
+      comma: '1',
+      letter: 'e-bis',
+    });
+    expect(parseProvisionAddress('art. 10, comma 1, lett. l quater)')).toEqual({
+      article: '10',
+      comma: '1',
+      letter: 'l-quater',
+    });
+    expect(parseCitation('art. 50, comma 1, lettera a-bis, D.Lgs. 36/2023')).toMatchObject({
+      kind: 'citation',
+      type: { code: 'PLL' },
+      number: '36',
+      year: 2023,
+      provision: { article: '50', comma: '1', letter: 'a-bis' },
+    });
+    expect(parseCitation('art. 10, comma 1, lettera e-bis del TUIR')).toMatchObject({
+      kind: 'citation',
+      type: { code: 'PPR' },
+      number: '917',
+      enacted_on: '1986-12-22',
+      provision: { article: '10', comma: '1', letter: 'e-bis' },
+    });
+    expect(parseCitation('art. 10, comma 1, lettera a della legge 241/1990')).toMatchObject({
+      kind: 'citation',
+      type: { code: 'PLE' },
+      number: '241',
+      year: 1990,
+      provision: { article: '10', comma: '1', letter: 'a' },
+    });
+    expect(
+      parseCitation(
+        'urn:nir:stato:decreto.del.presidente.della.repubblica:1986-12-22;917~art10-com1-lete-bis',
+      ),
+    ).toMatchObject({
+      kind: 'citation',
+      urn: 'urn:nir:stato:decreto.del.presidente.della.repubblica:1986-12-22;917',
+      provision: { article: '10', comma: '1', letter: 'e-bis' },
+    });
+    expect(
+      parseCitation(
+        'urn:nir:stato:decreto.del.presidente.della.repubblica:1986-12-22;917~art10-com1-lete-foo',
+      ),
+    ).toEqual({ kind: 'unsupported_identifier' });
+  });
 
   it.each([
     ['C.d.S.', '1992-04-30', '285', undefined],
@@ -141,6 +254,18 @@ describe('Italian citations', () => {
       urn: 'urn:nir:stato:regio.decreto:1942-03-16;262',
     });
     expect(parseCitation('241/1990')).toEqual({ kind: 'citation', number: '241', year: 1990 });
+    expect(parseCitation('L.n. 241 del 1990')).toMatchObject({
+      kind: 'citation',
+      type: { code: 'PLE' },
+      number: '241',
+      year: 1990,
+    });
+    expect(parseCitation('L.n.241/1990')).toMatchObject({
+      kind: 'citation',
+      type: { code: 'PLE' },
+      number: '241',
+      year: 1990,
+    });
   });
 
   it('preserves the annex, article and date in a percent-encoded resolver URL', () => {
@@ -199,6 +324,26 @@ describe('Italian citations', () => {
     expect(parseProvisionAddress({ article: '1', annex: 0 })).toBeUndefined();
     expect(parseProvisionAddress('art. 1 extra')).toBeUndefined();
   });
+
+  it('parses worst-case citation and selector inputs in linear time', () => {
+    assertLinearTime(parseCitation, [
+      [
+        'repeated openers with no closer',
+        (n) => `${'legge n. '.repeat(Math.floor(n / 9))}del 1990!`,
+      ],
+      ['long digit run', (n) => `L. ${'1'.repeat(n)} del 1990`],
+      ['long letter run on letterToken', (n) => `art. 10, comma 1, lettera ${'a'.repeat(n)}1`],
+      [
+        'long letter run on urnGrammar',
+        (n) => `urn:nir:stato:legge:1990-08-07;241~art10-com1-let${'a'.repeat(n)}-bis!`,
+      ],
+      ['long line ending in newline', (n) => `L. n. 241 del 7 agosto 1990 ${'a'.repeat(n)}\n`],
+      [
+        'repeated crlf whitespace',
+        (n) => `legge 7 agosto 1990${'  \r\n'.repeat(Math.floor(n / 4))}!`,
+      ],
+    ]);
+  }, 0);
 });
 
 describe('act reference', () => {

@@ -144,9 +144,9 @@ export const provisionAddressSchema = z
       .string()
       .trim()
       .toLowerCase()
-      .regex(/^[a-z]+$/i)
+      .regex(/^[a-z]+(?:-[a-z]+)?$/i)
       .optional()
-      .describe('Letter within the selected single comma, if specified.'),
+      .describe('Letter within the selected single comma, such as a or e-bis, if specified.'),
   })
   .refine(({ comma, letter }) => !letter || (comma !== undefined && commaLabel.test(comma)), {
     path: ['letter'],

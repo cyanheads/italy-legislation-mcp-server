@@ -12,6 +12,9 @@ import {
   selectPart,
   selectProvision,
 } from '@/domain/legal-text.js';
+import { ACT_TYPES } from '@/domain/reference.js';
+import { readFixture } from '../helpers/fixtures.js';
+import { assertLinearTime } from '../helpers/linear-time.js';
 
 const xml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0">
   <act><meta><identification>
@@ -186,6 +189,10 @@ describe('Akoma Ntoso', () => {
     expect(() => parseAkn(conflictingExpression)).toThrow(
       expect.objectContaining({ data: expect.objectContaining({ reason: 'unsafe_export' }) }),
     );
+    const datedOriginalWork = xml.replace('/CONSOLIDATED/20240101', '/ORIGINAL/20240101');
+    expect(() => parseAkn(datedOriginalWork)).toThrow(
+      expect.objectContaining({ data: expect.objectContaining({ reason: 'unsafe_export' }) }),
+    );
   });
 
   it.each([
@@ -207,6 +214,134 @@ describe('Akoma Ntoso', () => {
       );
     },
   );
+
+  it('derives lifecycle source URNs from all verified ACT_TYPES entries and omits invalid ones', () => {
+    const costXml = readFixture('normattiva-047U0001.xml');
+    const costDoc = parseAkn(costXml);
+    const recentSources = costDoc.versions
+      .filter((version) => version.valid_from >= '2020-01-01')
+      .flatMap((version) => version.sources);
+    expect(recentSources.length).toBeGreaterThan(0);
+    for (const src of recentSources) {
+      expect(src.type).toBe('LEGGE_COSTITUZIONALE');
+      expect(src.urn).toBe(`urn:nir:stato:legge.costituzionale:${src.date};${src.number}`);
+    }
+    const originalSource = costDoc.versions[0]?.sources[0];
+    expect(originalSource).toEqual({ uri: '/akn/it/act/COSTITUZIONE/stato/0000-00-00/0/!main' });
+
+    const urnActTypes = ACT_TYPES.filter((entry) => entry.urn_token);
+    expect(urnActTypes).toHaveLength(8);
+    const positiveRefs = urnActTypes.map((entry, idx) => {
+      const aknType = entry.label.replace(/\s+/g, '_');
+      const num = entry.code === 'COS' ? '0' : String(idx + 1);
+      return `<passiveRef eId="p${idx}" eventRef="#change" href="/akn/it/act/${aknType}/stato/2020-05-0${idx + 1}/${num}/!main"/>`;
+    });
+    const extraRefs = [
+      '<passiveRef eId="space" eventRef="#change" href="/akn/it/act/LEGGE COSTITUZIONALE/stato/2022-02-11/1/!main"/>',
+      '<passiveRef eId="nonstato" eventRef="#change" href="/akn/it/act/LEGGE/regione/2022-02-11/1/!main"/>',
+      '<passiveRef eId="zero" eventRef="#change" href="/akn/it/act/LEGGE/stato/2022-02-11/0/!main"/>',
+      '<passiveRef eId="nonnum" eventRef="#change" href="/akn/it/act/LEGGE/stato/2022-02-11/1-bis/!main"/>',
+      '<passiveRef eId="unverified" eventRef="#change" href="/akn/it/act/DECRETO_MINISTERIALE/stato/2022-02-11/1/!main"/>',
+      '<passiveRef eId="baddate" eventRef="#change" href="/akn/it/act/LEGGE/stato/2023-02-29/1/!main"/>',
+      '<passiveRef eId="digitcorrupt" eventRef="#change" href="/akn/it/act/LEGGE2/stato/2022-02-11/1/!main"/>',
+    ];
+    const allTypesXml = xml.replace(
+      '<passiveRef eId="circular" eventRef="#change" href="/akn/it/act/circolare/ente/2023-12-01/7"/>',
+      [...positiveRefs, ...extraRefs].join('\n'),
+    );
+    const parsed = parseAkn(allTypesXml);
+    const changeSources = parsed.versions.find((v) => v.event_id === 'change')?.sources ?? [];
+    for (const [idx, entry] of urnActTypes.entries()) {
+      const aknType = entry.label.replace(/\s+/g, '_');
+      const num = entry.code === 'COS' ? '0' : String(idx + 1);
+      const expectedDate = `2020-05-0${idx + 1}`;
+      const match = changeSources.find((item) => item.uri.includes(`/${aknType}/`));
+      const expectedUrn =
+        entry.code === 'COS'
+          ? `urn:nir:stato:${entry.urn_token}:${expectedDate}`
+          : `urn:nir:stato:${entry.urn_token}:${expectedDate};${num}`;
+      expect(match?.urn).toBe(expectedUrn);
+    }
+    expect(changeSources.find((item) => item.uri.includes('/LEGGE COSTITUZIONALE/'))?.urn).toBe(
+      'urn:nir:stato:legge.costituzionale:2022-02-11;1',
+    );
+    for (const fragment of [
+      '/regione/',
+      '/2022-02-11/0/',
+      '/1-bis/',
+      '/DECRETO_MINISTERIALE/',
+      '/2023-02-29/',
+      '/LEGGE2/',
+    ]) {
+      const match = changeSources.find((item) => item.uri.includes(fragment));
+      expect(match).toBeDefined();
+      expect(match?.urn).toBeUndefined();
+    }
+  });
+
+  it('extracts AKN attachment labels with <num> -> eId -> <attachment>/<doc> name precedence', () => {
+    const costDoc = parseAkn(readFixture('normattiva-047U0001.xml'));
+    const topOutline = outlineLegalText(costDoc.tree, undefined, 1);
+    const annexes = topOutline.filter((node) => node.kind === 'annex');
+    const roman = [
+      'I',
+      'II',
+      'III',
+      'IV',
+      'V',
+      'VI',
+      'VII',
+      'VIII',
+      'IX',
+      'X',
+      'XI',
+      'XII',
+      'XIII',
+      'XIV',
+      'XV',
+      'XVI',
+      'XVII',
+      'XVIII',
+    ];
+    expect(annexes.map((node) => node.label)).toEqual(roman.map((num) => `Allegato ${num}`));
+    expect(annexes.map((node) => node.path)).toEqual(roman.map((num) => `Allegato ${num}`));
+    const allegatoI = selectPart(costDoc.tree, 'Allegato I');
+    expect('node' in allegatoI).toBe(true);
+    if ('node' in allegatoI) {
+      expect(allegatoI.path).toBe('Allegato I');
+      expect(renderLegalText(allegatoI.node)).toContain('DISPOSIZIONI TRANSITORIE E FINALI');
+    }
+
+    const annexCasesXml = xml.replace(
+      '<attachments><attachment eId="att_1"><document><mainBody><article eId="art_1_annex"><num>Art. 1</num><p>Allegato separato.</p></article></mainBody></document></attachment></attachments>',
+      `<attachments>
+        <attachment eId="att_1"><doc name="Allegato-I"><mainBody><article eId="art_1_annex"><num>Art. 1</num><p>Allegato uno.</p></article></mainBody></doc></attachment>
+        <attachment><doc name="Allegato-II"><mainBody><p>Testo II.</p></mainBody></doc></attachment>
+        <attachment><doc name="Allegato I.1-art. 1"><mainBody><p>Composto.</p></mainBody></doc></attachment>
+        <attachment><doc name="Allegati - Indice allegati"><mainBody><p>Indice.</p></mainBody></doc></attachment>
+        <attachment><doc name="   "><mainBody><p>Spazi.</p></mainBody></doc></attachment>
+        <attachment name="  "><doc name="Allegato-III"><mainBody><p>Spazi su attachment.</p></mainBody></doc></attachment>
+        <attachment eId="att_9"><num>Allegato A</num><doc name="Allegato-IX"><mainBody><p>Con num.</p></mainBody></doc></attachment>
+      </attachments>`,
+    );
+    const parsed = parseAkn(annexCasesXml);
+    const annexLabels = outlineLegalText(parsed.tree, undefined, 1)
+      .filter((node) => node.kind === 'annex')
+      .map((node) => node.label);
+    expect(annexLabels).toEqual([
+      'Allegato 1',
+      'Allegato II',
+      'Allegato I.1-art. 1',
+      'Allegati - Indice allegati',
+      'Allegato',
+      'Allegato III',
+      'Allegato A',
+    ]);
+    const annex1Art1 = selectProvision(parsed.tree, { article: '1', annex: 1 });
+    expect(annex1Art1.status === 'found' && renderLegalText(annex1Art1.node)).toBe(
+      'Art. 1\n\nAllegato uno.',
+    );
+  });
 });
 
 describe('article HTML', () => {
@@ -457,22 +592,161 @@ describe('article HTML', () => {
     ]);
   });
 
+  it('fails closed on L. 127/1997 art. 6 while keeping complete raw text', () => {
+    const html = readFixture('normattiva-l127-1997-art6.html');
+    const tree = parseArticleHtml(html);
+    const whole = selectProvision(tree, { article: '6' }, { articleResponse: true });
+    expect(whole.status).toBe('found');
+    if (whole.status !== 'found') throw new Error('Expected L. 127/1997 art. 6.');
+    expect(outlineCommi(whole.node)).toEqual([]);
+    for (const comma of ['1', '2', '3']) {
+      expect(selectProvision(tree, { article: '6', comma }, { articleResponse: true })).toEqual({
+        status: 'unsupported_address',
+      });
+    }
+    const text = renderLegalText(whole.node);
+    expect(text).toContain('6. Sono ammessi a presentare domanda di riammissione in servizio');
+    expect(text).toContain('17.Entro il 30 settembre 1998');
+    expect(text).toContain('21. Per gli enti locali');
+    expect(text).toContain('AGGIORNAMENTO (18)');
+  });
+
+  it('tracks ASCII and curly quotes in art-just-text-akn and validates contiguous comma numbering', () => {
+    const quotedAscii =
+      '<h2 class="article-num-akn">Art. 5</h2><span class="art-just-text-akn">1. Primo comma:<br>"1. Sostituzione uno.<br>2. Sostituzione due."<br>2. Secondo comma:<br>“3. Sostituzione tre.<br>a) Lettera citata.”<br>3. Terzo comma.</span>';
+    const quotedTree = parseArticleHtml(quotedAscii);
+    const quotedArt = selectProvision(quotedTree, { article: '5' }, { articleResponse: true });
+    expect(quotedArt.status).toBe('found');
+    if (quotedArt.status !== 'found') throw new Error('Expected Art. 5.');
+    expect(outlineCommi(quotedArt.node).map((item) => item.label)).toEqual(['1', '2', '3']);
+    const comma2 = selectProvision(
+      quotedTree,
+      { article: '5', comma: '2' },
+      { articleResponse: true },
+    );
+    expect(comma2.status === 'found' && comma2.nodes.map(renderLegalText)).toEqual([
+      '2. Secondo comma:\n“3. Sostituzione tre.\na) Lettera citata.”',
+    ]);
+
+    const leadingZero =
+      '<h2 class="article-num-akn">Art. 6</h2><span class="art-just-text-akn">01. Zero uno.<br>01-bis. Zero uno bis.<br>02. Zero due.<br>1. Uno.<br>1-bis. Uno bis.<br>1-ter. Uno ter.<br>2. Due.</span>';
+    const leadingTree = parseArticleHtml(leadingZero);
+    const leadingArt = selectProvision(leadingTree, { article: '6' }, { articleResponse: true });
+    expect(leadingArt.status).toBe('found');
+    if (leadingArt.status !== 'found') throw new Error('Expected Art. 6.');
+    expect(outlineCommi(leadingArt.node).map((item) => item.label)).toEqual([
+      '01',
+      '01-bis',
+      '02',
+      '1',
+      '1-bis',
+      '1-ter',
+      '2',
+    ]);
+
+    const failClosedCases: ReadonlyArray<[string, string]> = [
+      ['unclosed ASCII quote', '1. Testo "aperto.<br>2. Secondo.'],
+      ['unclosed guillemet', '1. Testo «aperto.<br>2. Secondo.'],
+      ['stray closing guillemet', '1. Testo chiuso».<br>2. Secondo.'],
+      ['stray closing curly quote', '1. Testo chiuso”.<br>2. Secondo.'],
+      ['gapped increasing sequence', '1. Uno.<br>3. Tre.'],
+      ['starts at 2', '2. Due.<br>3. Tre.'],
+      ['starts with suffix', '1-bis. Uno bis.<br>2. Due.'],
+      ['duplicate comma', '1. Uno.<br>1. Uno ancora.'],
+      ['reversed suffix', '1. Uno.<br>1-ter. Uno ter.<br>1-bis. Uno bis.'],
+      ['unknown suffix', '1. Uno.<br>1-foo. Sconosciuto.<br>2. Due.'],
+      ['leading zero after 1', '1. Uno.<br>02. Zero due.'],
+      ['suffixed base jump', '1. Uno.<br>2-bis. Due bis.'],
+    ];
+    for (const [name, body] of failClosedCases) {
+      const html = `<h2 class="article-num-akn">Art. 7</h2><span class="art-just-text-akn">${body}</span>`;
+      const tree = parseArticleHtml(html);
+      const art = selectProvision(tree, { article: '7' }, { articleResponse: true });
+      expect(art.status, name).toBe('found');
+      if (art.status !== 'found') throw new Error('Expected Art. 7.');
+      expect(outlineCommi(art.node), name).toEqual([]);
+      expect(
+        selectProvision(tree, { article: '7', comma: '1' }, { articleResponse: true }),
+        name,
+      ).toEqual({
+        status: 'unsupported_address',
+      });
+    }
+  });
+
+  it('parses pointedList-rest-akn letter items in captured TUIR art. 10 and leaves non-letter items unwrapped', () => {
+    const html = readFixture('normattiva-tuir-art10.html');
+    const tree = parseArticleHtml(html);
+    const eBis = selectProvision(
+      tree,
+      { article: '10', comma: '1', letter: 'e-bis' },
+      { articleResponse: true },
+    );
+    expect(eBis.status).toBe('found');
+    if (eBis.status !== 'found') throw new Error('Expected TUIR art. 10 comma 1 lettera e-bis.');
+    const eBisText = eBis.nodes.map(renderLegalText).join('\n\n');
+    expect(eBisText).toMatch(
+      /^e-bis\) i contributi versati alle forme pensionistiche complementari/,
+    );
+    expect(eBisText).toContain('decreto legislativo 5 dicembre 2005, n. 252');
+
+    const eTer = selectProvision(
+      tree,
+      { article: '10', comma: '1', letter: 'e-ter' },
+      { articleResponse: true },
+    );
+    expect(eTer.status).toBe('found');
+    if (eTer.status !== 'found') throw new Error('Expected TUIR art. 10 comma 1 lettera e-ter.');
+    expect(eTer.nodes.map(renderLegalText).join('\n\n')).toContain(
+      "((iscritti all'Anagrafe dei fondi sanitari integrativi",
+    );
+
+    const comma1 = selectProvision(tree, { article: '10', comma: '1' }, { articleResponse: true });
+    expect(comma1.status).toBe('found');
+    if (comma1.status !== 'found') throw new Error('Expected TUIR art. 10 comma 1.');
+    const comma1Text = comma1.nodes.map(renderLegalText).join('\n\n');
+    expect(comma1Text).toMatch(/^1\. Dal reddito complessivo si deducono/);
+    expect(comma1Text).not.toContain('e-bis) e-bis)');
+    expect(comma1Text).toContain('l-quater) le erogazioni liberali in denaro');
+
+    const nonLetterHtml =
+      '<h2 class="article-num-akn">Art. 2</h2><div class="art-commi-div-akn"><div class="art-comma-div-akn"><span class="comma-num-akn">1.</span> Introduzione:<div class="pointedList-rest-akn">1) punto numerico;</div><div class="pointedList-rest-akn">Nota senza lettera.</div><div class="pointedList-rest-akn">a) lettera vera.</div></div></div>';
+    const nonLetterTree = parseArticleHtml(nonLetterHtml);
+    const letterA = selectProvision(
+      nonLetterTree,
+      { article: '2', comma: '1', letter: 'a' },
+      { articleResponse: true },
+    );
+    expect(letterA.status === 'found' && letterA.nodes.map(renderLegalText)).toEqual([
+      'a) lettera vera.',
+    ]);
+    expect(
+      selectProvision(
+        nonLetterTree,
+        { article: '2', comma: '1', letter: 'nota' },
+        { articleResponse: true },
+      ),
+    ).toEqual({ status: 'selector_absent' });
+    const wholeComma = selectProvision(
+      nonLetterTree,
+      { article: '2', comma: '1' },
+      { articleResponse: true },
+    );
+    expect(
+      wholeComma.status === 'found' && wholeComma.nodes.map(renderLegalText).join(''),
+    ).toContain('1) punto numerico;');
+    expect(
+      wholeComma.status === 'found' && wholeComma.nodes.map(renderLegalText).join(''),
+    ).toContain('Nota senza lettera.');
+  });
+
   it('parses worst-case art-just-text-akn inputs in linear time', () => {
-    const cpuUs = (run: () => void, trials = 5): number => {
-      run();
-      let best = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < trials; i++) {
-        const before = process.threadCpuUsage();
-        run();
-        const elapsed = process.threadCpuUsage(before);
-        best = Math.min(best, elapsed.user + elapsed.system);
-      }
-      return best;
-    };
     const wrap = (body: string) =>
       `<h2 class="article-num-akn">Art. 1</h2><span class="art-just-text-akn">${body}</span>`;
-    const shapes: ReadonlyArray<readonly [string, (n: number) => string]> = [
+    assertLinearTime(parseArticleHtml, [
       ['unclosed guillemets', (n) => wrap(`1. ${'«'.repeat(n)}`)],
+      ['unclosed ASCII quotes', (n) => wrap(`1. ${'"'.repeat(n)}`)],
+      ['unclosed curly quotes', (n) => wrap(`1. ${'“'.repeat(n)}`)],
       ['repeated double-parens', (n) => wrap(`1. Prima.<br>${'(( '.repeat(Math.floor(n / 3))}`)],
       ['long letter-candidate line', (n) => wrap(`1. Prima.<br>${'a'.repeat(n)}\n`)],
       ['repeated crlf whitespace', (n) => wrap(`1. ${'  \r\n'.repeat(Math.floor(n / 4))}`)],
@@ -481,24 +755,7 @@ describe('article HTML', () => {
         (n) =>
           wrap(`1. Prima.<br>1${' '.repeat(Math.floor(n / 2))}-${' '.repeat(Math.floor(n / 2))}`),
       ],
-    ];
-    for (const [_name, build] of shapes) {
-      const small = build(5_000);
-      const mid = build(160_000);
-      const large = build(320_000);
-      // Paired baseline + full 64x span (5k -> 320k) + top doubling check (160k -> 320k).
-      const tSmall = Math.max(
-        cpuUs(() => parseArticleHtml(small)),
-        1,
-      );
-      const tMid = Math.max(
-        cpuUs(() => parseArticleHtml(mid)),
-        1,
-      );
-      const tLarge = cpuUs(() => parseArticleHtml(large));
-      expect(tLarge / tSmall).toBeLessThan(256);
-      expect(tLarge / tMid).toBeLessThan(6);
-    }
+    ]);
   }, 0);
 });
 

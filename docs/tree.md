@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 22:31:45
+Generated on: 2026-12-06 10:24:16
 
 ```text
 italy-legislation-mcp-server/
@@ -185,6 +185,15 @@ italy-legislation-mcp-server/
 │   ├── domain/
 │   │   ├── citations.test.ts
 │   │   └── legal-documents.test.ts
+│   ├── fixtures/
+│   │   ├── normattiva-047U0001.xml
+│   │   ├── normattiva-26G00231.xml
+│   │   ├── normattiva-26G00244.xml
+│   │   ├── normattiva-l127-1997-art6.html
+│   │   └── normattiva-tuir-art10.html
+│   ├── helpers/
+│   │   ├── fixtures.ts
+│   │   └── linear-time.ts
 │   ├── services/
 │   │   ├── normattiva/
 │   │   │   └── normattiva-client.test.ts

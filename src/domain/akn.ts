@@ -87,7 +87,9 @@ function project(node: XmlElement | string): (LegalNode | string)[] {
     let printed = label(num);
     if (kind === 'annex') {
       const annexNumber = /(?:^|_)(?:att|attachment|annex)_(\d+)(?:_|$)/i.exec(id ?? '')?.[1];
-      printed ||= attr(node, 'name') || (annexNumber && `Allegato ${annexNumber}`) || 'Allegato';
+      const rawName = attr(node, 'name')?.trim() || attr(child(node, 'doc'), 'name')?.trim();
+      const annexName = rawName?.replace(/^Allegato-(?=\S)/i, 'Allegato ');
+      printed ||= (annexNumber && `Allegato ${annexNumber}`) || annexName || 'Allegato';
     }
     const heading = label(headingNode);
     const headingMarkdown = headingNode
@@ -175,18 +177,14 @@ function parseIdentity(
     throw unsafeXml();
   let expression_date = expressionDate.data;
   if (eliDate) {
+    if (eliForm?.toUpperCase() !== 'CONSOLIDATED') throw unsafeXml();
     const consolidation = isoDateSchema.safeParse(
       eliDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3'),
     );
     if (!consolidation.success) throw unsafeXml();
     if (consolidation.data !== expression_date) {
       // Some current exports keep the original effective date on FRBRExpression and date only the work ELI.
-      if (
-        expressionEli ||
-        eliForm?.toUpperCase() !== 'CONSOLIDATED' ||
-        consolidation.data < expression_date
-      )
-        throw unsafeXml();
+      if (expressionEli || consolidation.data < expression_date) throw unsafeXml();
       expression_date = consolidation.data;
     }
   }
@@ -195,10 +193,11 @@ function parseIdentity(
     .map((paragraph) => label(child(paragraph, 'docTitle')))
     .find(Boolean);
   const eli = `https://www.normattiva.it/eli/id/${coordinates.data.data_gu.replaceAll('-', '/')}/${coordinates.data.codice_redazionale}${eliForm ? `/${eliForm.toUpperCase()}` : ''}`;
+  const expressionForm = expressionPath?.[5]?.toUpperCase();
   const expression_mode =
-    eliForm?.toUpperCase() === 'ORIGINAL'
+    expressionForm === 'ORIGINAL'
       ? 'original'
-      : eliForm?.toUpperCase() === 'CONSOLIDATED'
+      : expressionForm === 'CONSOLIDATED'
         ? 'consolidated'
         : undefined;
   return {

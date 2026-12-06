@@ -158,7 +158,7 @@ export const getActTool = tool('italylaw_get_act', {
       code: JsonRpcErrorCode.SerializationError,
       when: 'There is no unique current expression for the exact GU identity.',
       recovery:
-        'Resolve the exact publication with italylaw_lookup_citation and retry using its GU coordinates.',
+        'Resolve the exact publication with italylaw_lookup_citation and retry using its GU coordinates. If the export still fails, read articles with italylaw_get_provision or open the official Normattiva act link.',
       thrownBy: 'service',
     },
     {

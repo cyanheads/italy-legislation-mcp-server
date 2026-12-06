@@ -16,6 +16,7 @@ import {
 } from '@/services/normattiva/current-export-cache.js';
 import { reclaimableExportJob } from '@/services/normattiva/export-admission.js';
 import { readExportArchive } from '@/services/normattiva/export-archive.js';
+import { readFixture } from '../helpers/fixtures.js';
 import { exportZip } from './export-fixture.js';
 
 const act = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
@@ -280,22 +281,78 @@ it.each([0, -1, 1.5])('rejects invalid outline depth %s at the tool boundary', a
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('rejects an explicitly original expression under a V filename', async () => {
-  queueStart();
-  queueDownload(
-    exportZip(undefined, (xml) =>
-      xml.replace(
-        '</FRBRExpression>',
-        '<FRBRalias name="eli" value="/eli/id/2000/01/05/000G0001/ORIGINAL"/></FRBRExpression>',
+it.each([
+  ['italylaw_get_act', getActTool],
+  ['italylaw_list_versions', listVersionsTool],
+])(
+  'rejects an explicitly original expression under a V filename on %s',
+  async (_name, targetTool) => {
+    queueStart();
+    queueDownload(
+      exportZip(undefined, (xml) =>
+        xml.replace(
+          '</FRBRExpression>',
+          '<FRBRalias name="eli" value="/eli/id/2000/01/05/000G0001/ORIGINAL"/></FRBRExpression>',
+        ),
       ),
+    );
+    const result = await advance(runToolContract(targetTool, { act }));
+    error(
+      result,
+      JsonRpcErrorCode.SerializationError,
+      'export_identity_mismatch',
+      'Resolve the exact publication',
+    );
+    expect(text(result)).toContain('italylaw_get_provision');
+    expect(text(result)).toContain('official Normattiva act link');
+  },
+);
+
+it('accepts work-only /ORIGINAL ELI aliases in captured live V exports for unamended acts', async () => {
+  const xml26G00244 = readFixture('normattiva-26G00244.xml');
+  const xml26G00231 = readFixture('normattiva-26G00231.xml');
+  const act244 = { codice_redazionale: '26G00244', data_gu: '2026-11-30' };
+  const act231 = { codice_redazionale: '26G00231', data_gu: '2026-11-21' };
+  const signal = new AbortController().signal;
+
+  const archive244 = await advance(
+    readExportArchive(
+      exportZip(
+        'DECRETO-LEGGE_20261130_220/2026-11-30_26G00244_VIGENZA_2026-12-06_V0.xml',
+        () => xml26G00244,
+      ),
+      act244,
+      '2026-12-06',
+      signal,
     ),
   );
-  const result = await advance(runToolContract(getActTool, { act }));
-  error(
-    result,
-    JsonRpcErrorCode.SerializationError,
-    'export_identity_mismatch',
-    'Resolve the exact publication',
+  expect(archive244.document.identity).toMatchObject({
+    ...act244,
+    eli: 'https://www.normattiva.it/eli/id/2026/11/30/26G00244/ORIGINAL',
+  });
+  expect(archive244.document.expression_mode).toBeUndefined();
+  expect(archive244.document.expression_date).toBe('2026-12-01');
+
+  const archive231 = await advance(
+    readExportArchive(
+      exportZip(
+        'DECRETO_LEGISLATIVO_20261106_211/2026-11-21_26G00231_VIGENZA_2026-12-06_V0.xml',
+        () => xml26G00231,
+      ),
+      act231,
+      '2026-12-06',
+      signal,
+    ),
+  );
+  expect(archive231.document.identity).toMatchObject({
+    ...act231,
+    eli: 'https://www.normattiva.it/eli/id/2026/11/21/26G00231/ORIGINAL',
+  });
+  expect(archive231.document.expression_mode).toBeUndefined();
+  expect(archive231.document.expression_date).toBe('2026-12-06');
+  expect(archive231.document.versions).toHaveLength(1);
+  expect(archive231.document.versions[0]?.sources[0]?.urn).toBe(
+    'urn:nir:stato:decreto.legislativo:2026-11-06;211',
   );
 });
 

@@ -5,6 +5,7 @@
 
 import { attr, child, children, unsafeXml, type XmlElement } from './akn-xml.js';
 import { isoDateSchema } from './contracts.js';
+import { ACT_TYPES, type ActType, actUrn } from './reference.js';
 
 interface VersionSource {
   date?: string;
@@ -29,16 +30,16 @@ export interface AknBill {
   uri?: string;
 }
 
-const urnTypes = new Map([
-  ['legge', 'legge'],
-  ['decreto-legge', 'decreto.legge'],
-  ['decretolegge', 'decreto.legge'],
-  ['decreto_legislativo', 'decreto.legislativo'],
-  ['decretolegislativo', 'decreto.legislativo'],
-  ['decreto_del_presidente_della_repubblica', 'decreto.del.presidente.della.repubblica'],
-  ['decretodelpresidentedellarepubblica', 'decreto.del.presidente.della.repubblica'],
-  ['regio_decreto', 'regio.decreto'],
-]);
+function normalizeActTypeKey(value: string): string {
+  return value.toLowerCase().replace(/[\s._-]+/g, '');
+}
+
+const actTypeByLabel = new Map<string, ActType>(
+  ACT_TYPES.filter((entry) => entry.urn_token).map((entry) => [
+    normalizeActTypeKey(entry.label),
+    entry,
+  ]),
+);
 const billUri = /(?::ddl:|scheda\.progetto\.legge)/i;
 
 function source(uri: string): VersionSource {
@@ -46,14 +47,13 @@ function source(uri: string): VersionSource {
     uri,
   );
   const [, type, issuer, date, number] = matched ?? [];
-  if (!type || !issuer || !date || !number || !isoDateSchema.safeParse(date).success)
-    return { uri };
-  const urnType = urnTypes.get(type.toLowerCase());
+  const parsedDate = date ? isoDateSchema.safeParse(date) : undefined;
+  if (!type || !issuer || !parsedDate?.success || !number) return { uri };
+  const actType = actTypeByLabel.get(normalizeActTypeKey(type));
+  const positiveNumber = /^\d+$/.test(number) && Number(number) > 0 ? number : undefined;
   const urn =
-    issuer.toLowerCase() === 'stato' && urnType && /^\d+$/.test(number)
-      ? `urn:nir:stato:${urnType}:${date};${number}`
-      : undefined;
-  return { uri, type, issuer, date, number, ...(urn && { urn }) };
+    issuer.toLowerCase() === 'stato' ? actUrn(actType, parsedDate.data, positiveNumber) : undefined;
+  return { uri, type, issuer, date: parsedDate.data, number, ...(urn && { urn }) };
 }
 
 function links(value: string | undefined): string[] {

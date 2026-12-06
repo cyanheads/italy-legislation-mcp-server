@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-05
+
+Parse art-just-text-akn commi, uncoded URN candidates, and vacatio legis status in provision reads; scan active dates and surface mismatch candidates in change and export lookups.
+
 ## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-03
 
 Continue large citation batches, explore act outlines by depth, and filter changes by modifying act.

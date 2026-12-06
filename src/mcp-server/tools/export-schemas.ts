@@ -53,7 +53,9 @@ export const exportOutputFields = {
   candidates: z
     .array(verifiedActIdentitySchema.describe('One exact publication identity.'))
     .optional()
-    .describe('Distinct publication identities when the act reference is ambiguous.'),
+    .describe(
+      'Distinct publication identities when the act reference is ambiguous or cites a different act type.',
+    ),
   found: z.literal(false).optional().describe('The act could not be found.'),
   job_token: z
     .string()

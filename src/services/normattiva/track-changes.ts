@@ -105,10 +105,28 @@ async function resolveModifier(
       },
     );
   }
-  if (resolved.status === 'not_found')
+  if (resolved.status === 'not_found') {
+    if (resolved.reason === 'cited_type_mismatch' && resolved.candidates?.length) {
+      const candidates = resolved.candidates.map(({ codice_redazionale, data_gu, label }) => ({
+        codice_redazionale,
+        data_gu,
+        label,
+      }));
+      const publications = candidates.map(
+        ({ codice_redazionale, data_gu, label }) => `${label} (${codice_redazionale}, ${data_gu})`,
+      );
+      throw validationError(
+        `The modifying act type does not match the verified number and year. Candidates: ${publications.join('; ')}.`,
+        {
+          reason: 'modifier_type_mismatch',
+          candidates,
+        },
+      );
+    }
     throw notFound('The modifying act could not be verified.', {
       reason: 'modifier_not_found',
     });
+  }
   return resolved.act;
 }
 
@@ -141,46 +159,57 @@ export async function trackChanges(
     { act: VerifiedActIdentity; last_modified: string; codes: Set<string> }
   >();
   async function read(start: string, end: string): Promise<void> {
-    const range = {
-      dataInizioAggiornamento: new Date(midnight(start)).toISOString(),
-      dataFineAggiornamento: new Date(midnight(dayAfter(end, 1)) - 1).toISOString(),
-    };
-    const data = await getNormattivaClient().changes(range, signal);
-    if ('overflow' in data || data.numeroAttiTrovati >= 7000 || data.listaAtti.length >= 7000) {
-      if (start === end)
-        throw validationError('A single day reached the Normattiva feed limit.', {
-          reason: 'change_window_overflow',
-        });
-      const middle = dayAfter(
-        start,
-        Math.floor((Date.parse(end) - Date.parse(start)) / DAY_MS / 2),
-      );
-      await read(start, middle);
-      await read(dayAfter(middle, 1), end);
-      return;
-    }
-    if (data.listaAtti.length !== data.numeroAttiTrovati) {
-      throw serializationError('Normattiva returned an incomplete change-feed window.', {
-        reason: 'unexpected_upstream_response',
-      });
-    }
-    for (const row of data.listaAtti) {
-      const act = actFromRow(row),
-        last_modified = row.dataUltimaModifica;
-      if (!last_modified)
-        throw serializationError('A changed act lacked its modification date.', {
+    let cursorEnd = end;
+    while (true) {
+      signal.throwIfAborted();
+      const range = {
+        dataInizioAggiornamento: new Date(midnight(start)).toISOString(),
+        dataFineAggiornamento: new Date(midnight(dayAfter(cursorEnd, 1)) - 1).toISOString(),
+      };
+      const data = await getNormattivaClient().changes(range, signal);
+      if ('overflow' in data || data.numeroAttiTrovati >= 7000 || data.listaAtti.length >= 7000) {
+        if (start === cursorEnd)
+          throw validationError('A single day reached the Normattiva feed limit.', {
+            reason: 'change_window_overflow',
+          });
+        const middle = dayAfter(
+          start,
+          Math.floor((Date.parse(cursorEnd) - Date.parse(start)) / DAY_MS / 2),
+        );
+        await read(start, middle);
+        await read(dayAfter(middle, 1), cursorEnd);
+        return;
+      }
+      if (data.listaAtti.length !== data.numeroAttiTrovati) {
+        throw serializationError('Normattiva returned an incomplete change-feed window.', {
           reason: 'unexpected_upstream_response',
         });
-      const key = `${actCoordinatesKey(act)}/${last_modified}`;
-      const entry = entries.get(key) ?? { act, last_modified, codes: new Set<string>() };
-      for (const code of row.ultimiAttiModificanti?.split(/\s+/) ?? [])
-        if (code) entry.codes.add(code);
-      entries.set(key, entry);
-      observeChange(act, last_modified);
+      }
+      let maxDate: string | undefined;
+      for (const row of data.listaAtti) {
+        const act = actFromRow(row),
+          last_modified = row.dataUltimaModifica;
+        if (!last_modified)
+          throw serializationError('A changed act lacked its modification date.', {
+            reason: 'unexpected_upstream_response',
+          });
+        if (!maxDate || last_modified > maxDate) maxDate = last_modified;
+        const key = `${actCoordinatesKey(act)}/${last_modified}`;
+        const entry = entries.get(key) ?? { act, last_modified, codes: new Set<string>() };
+        for (const code of row.ultimiAttiModificanti?.split(/\s+/) ?? [])
+          if (code) entry.codes.add(code);
+        entries.set(key, entry);
+        observeChange(act, last_modified);
+      }
+      if (!modifyingAct || !maxDate) return;
+      const bounded = maxDate < cursorEnd ? maxDate : cursorEnd;
+      if (bounded <= start) return;
+      cursorEnd = dayAfter(bounded, -1);
     }
   }
+  const effectiveFrom = modifyingAct && from < modifyingAct.data_gu ? modifyingAct.data_gu : from;
   try {
-    for (let start = from; start <= to; ) {
+    for (let start = effectiveFrom; start <= to; ) {
       const year = start.slice(0, 4);
       const end = to.startsWith(year) ? to : `${year}-12-31`;
       await read(start, end);
@@ -236,12 +265,25 @@ export async function trackChanges(
     }
     changes.push({ act: entry.act, last_modified: entry.last_modified, modifiers: resolved });
   }
-  if (!ordered.length)
-    notices.push(
-      modifyingAct
-        ? `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} in this window. Start the window at its Gazzetta Ufficiale publication date (${modifyingAct.data_gu}).`
-        : 'No consolidated-text changes were reported in this window. Change the dates and rerun italylaw_track_changes.',
-    );
+  if (!ordered.length) {
+    if (!modifyingAct) {
+      notices.push(
+        'No consolidated-text changes were reported in this window. Change the dates and rerun italylaw_track_changes.',
+      );
+    } else if (to < modifyingAct.data_gu) {
+      notices.push(
+        `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} because this window ends before its Gazzetta Ufficiale publication date (${modifyingAct.data_gu}). Start the window on or after ${modifyingAct.data_gu}.`,
+      );
+    } else if (from > modifyingAct.data_gu) {
+      notices.push(
+        `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} in this window. Start the window at its Gazzetta Ufficiale publication date (${modifyingAct.data_gu}).`,
+      );
+    } else {
+      notices.push(
+        `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} in this window. Extend the to date to search later consolidations, or check italylaw_list_versions on an affected act.`,
+      );
+    }
+  }
   if (changes.some((c) => c.modifiers.some((m) => m.resolution === 'temporarily_unavailable')))
     notices.push('Some modifier lookups were unavailable. The reported codes are preserved.');
   return {

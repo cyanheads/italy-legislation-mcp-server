@@ -77,7 +77,13 @@ type ExportResult =
       guidance: string;
       source: typeof SOURCE;
     }
-  | { status: 'not_found'; found: false; guidance: string; source: typeof SOURCE }
+  | {
+      status: 'not_found';
+      found: false;
+      candidates?: VerifiedActIdentity[];
+      guidance: string;
+      source: typeof SOURCE;
+    }
   | {
       status: 'ambiguous';
       candidates: VerifiedActIdentity[];
@@ -358,7 +364,13 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
         source: SOURCE,
       };
     if (found.status === 'not_found')
-      return { status: 'not_found', found: false, guidance: found.guidance, source: SOURCE };
+      return {
+        status: 'not_found',
+        found: false,
+        ...(found.candidates && { candidates: found.candidates }),
+        guidance: found.guidance,
+        source: SOURCE,
+      };
     if (found.date_selection) {
       throw validationError(
         'Current exports accept an unversioned act reference. Use italylaw_get_provision for original or dated article text.',

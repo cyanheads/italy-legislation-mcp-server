@@ -1111,4 +1111,102 @@ describe('MCP act and lifecycle contracts', () => {
     );
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('preserves verified candidates on cited-type mismatch in both export tools', async () => {
+    const emptyTypeSearch = {
+      listaAtti: [],
+      facetMap: {
+        anno_provvedimento: [],
+        codice_tipo_provvedimento: [],
+        descrizione_emettitore: [],
+      },
+      numeroPagine: 0,
+      numeroAttiTrovati: 0,
+      paginaCorrente: 1,
+      numeroElementiPerPagina: 0,
+      message: null,
+      numeroFileRicerca: 0,
+    };
+    const dl220Search = {
+      listaAtti: [
+        {
+          numeroAtto: '220',
+          numeroAttoAlfanumerico: '220',
+          dataGU: '2026-11-30',
+          numeroGU: '279',
+          codiceRedazionale: '26G00244',
+          titoloAtto:
+            "[Disposizioni urgenti per garantire la  continuita'  di  interventi  e attivita' amministrative  nel  settore  delle  infrastrutture  e  dei trasporti nonche' in materia di societa' pubbliche. (26G00244)  ]",
+          giornoProvvedimento: '30',
+          meseProvvedimento: '11',
+          meseProvvedimentoIta: 'novembre',
+          meseProvvedimentoEng: 'November',
+          annoProvvedimento: '2026',
+          numeroProvvedimento: '220',
+          denominazioneAtto: 'DECRETO-LEGGE',
+          numeroSupplemento: '0',
+          tipoSupplemento: 'NO',
+          suffissoArticoloSelezionato: 1,
+          subArt1ArticoloSelezionato: 0,
+          hlTitoli: null,
+          hlArticoli: null,
+          annoDataGU: '2026',
+          dataGUStr: '30-11-2026',
+          tipoSupplementoIt: '',
+          tipoSupplementoEn: '',
+          dataEmanazione: '2026-11-30T00:00:00Z',
+          descrizioneAtto: 'DECRETO-LEGGE 30 novembre 2026, n. 220',
+          dataUltimaModifica: null,
+          ultimiAttiModificanti: null,
+        },
+      ],
+      facetMap: {
+        anno_provvedimento: [{ codice: '2026', valore: 1, descrizione: '2026' }],
+        codice_tipo_provvedimento: [{ codice: 'PDL', valore: 1, descrizione: 'DECRETO-LEGGE' }],
+        descrizione_emettitore: [{ codice: '---', valore: 1, descrizione: 'STATO' }],
+      },
+      numeroPagine: 1,
+      numeroAttiTrovati: 1,
+      paginaCorrente: 1,
+      numeroElementiPerPagina: 0,
+      message: null,
+      numeroFileRicerca: 0,
+    };
+    const expectedCandidate = {
+      codice_redazionale: '26G00244',
+      data_gu: '2026-11-30',
+      label: 'DECRETO-LEGGE 30 novembre 2026, n. 220',
+    };
+
+    for (const targetTool of [getActTool, listVersionsTool]) {
+      exchanges.push(
+        [
+          '/ricerca/avanzata',
+          Response.json(emptyTypeSearch),
+          { denominazioneAtto: 'LEGGE', numeroProvvedimento: 220, annoProvvedimento: 2026 },
+        ],
+        [
+          '/ricerca/avanzata',
+          Response.json(dl220Search),
+          { numeroProvvedimento: 220, annoProvvedimento: 2026 },
+        ],
+      );
+      const outcome = success(await advance(runToolContract(targetTool, { act: 'L. 220/2026' })));
+      expect(outcome).toMatchObject({
+        status: 'not_found',
+        found: false,
+        candidates: [expect.objectContaining(expectedCandidate)],
+        guidance: expect.stringContaining('correct publication'),
+      });
+    }
+
+    exchanges.push(
+      ['/ricerca/avanzata', Response.json(emptyTypeSearch)],
+      ['/ricerca/avanzata', Response.json(emptyTypeSearch)],
+    );
+    const missing = success(await advance(runToolContract(getActTool, { act: 'L. 220/2026' })));
+    expect(missing).toMatchObject({ status: 'not_found', found: false });
+    expect(missing).not.toHaveProperty('candidates');
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
 });

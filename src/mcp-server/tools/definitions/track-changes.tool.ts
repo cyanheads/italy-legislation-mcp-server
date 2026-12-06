@@ -34,7 +34,7 @@ const change = z
 export const trackChangesTool = tool('italylaw_track_changes', {
   title: 'Track changes to Italian acts',
   description:
-    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. To find changes reported for one modifier, pass modified_by and start the window at its Gazzetta Ufficiale publication date. Use italylaw_list_versions for the lifecycle of a particular act.',
+    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. To find changes reported for one modifier, pass modified_by and start the window at its Gazzetta Ufficiale publication date; filtered calls scan active change dates so later amendments do not hide earlier ones, and wide windows that hit change_window_too_expensive can be split into smaller ranges. Use italylaw_list_versions for the lifecycle of a particular act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.strictObject({
     from: isoDateSchema
@@ -45,7 +45,9 @@ export const trackChangesTool = tool('italylaw_track_changes', {
       .describe('Last change date, inclusive. Supply together with from.'),
     modified_by: actRefSchema
       .optional()
-      .describe('Act reference for the modifying publication reported by Normattiva.'),
+      .describe(
+        'Act reference for the modifying publication reported by Normattiva. Filtered windows scan each active change date from its Gazzetta Ufficiale publication date onward; split wide windows if change_window_too_expensive occurs.',
+      ),
     limit: z
       .int()
       .positive()
@@ -73,6 +75,14 @@ export const trackChangesTool = tool('italylaw_track_changes', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'Several publications match the modifying act reference.',
       recovery: 'Retry with the codice_redazionale and data_gu of one candidate.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'modifier_type_mismatch',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The modifying act cited a different act type than the verified publication for that number and year.',
+      recovery:
+        'Verify the cited act type against the returned candidates and retry with the matching codice_redazionale and data_gu.',
       thrownBy: 'service',
     },
     {

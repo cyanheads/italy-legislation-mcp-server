@@ -140,8 +140,9 @@ export const trackChangesTool = tool('italylaw_track_changes', {
     {
       reason: 'change_window_overflow',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'One day reaches the upstream change-feed capacity.',
-      recovery: 'Consult italylaw_list_versions for a specific act on this day.',
+      when: 'One day in the window, named in the error, reaches the change-feed capacity, and a single day cannot be read in parts.',
+      recovery:
+        'Rerun with windows that skip the named day, or use italylaw_list_versions for the lifecycle of a known act.',
       thrownBy: 'service',
     },
     {

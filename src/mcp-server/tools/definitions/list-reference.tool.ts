@@ -166,7 +166,7 @@ export const listReferenceTool = tool('italylaw_list_reference', {
             errors: [
               '1003: check the URN syntax.',
               '1204: restart the export with the act identifier.',
-              '1501: shorten the change window. 1502: narrow the window to reduce the number of acts. 1503: check the start and end dates.',
+              '1501: shorten the change window. 1502: narrow the window to reduce the number of acts; a single day over the limit cannot be narrowed, so leave that day out of the window. 1503: check the start and end dates.',
               '503 or 529: Normattiva is busy. Retry the export after the indicated interval.',
             ],
           }

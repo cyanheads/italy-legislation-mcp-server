@@ -200,11 +200,47 @@ it('distinguishes a verified zero-match window from an out-of-range page', async
 });
 
 it('refuses ambiguous and unresolved selectors before starting the change feed', async () => {
-  exchanges.push([search, page([modifierRow(), row('24G94045', '2024-03-31', '', 44)])]);
-  const ambiguous = await call({ ...window, modified_by });
+  exchanges.push([
+    search,
+    page([
+      {
+        codiceRedazionale: '22G00019',
+        dataGU: '2022-02-22',
+        denominazioneAtto: 'LEGGE COSTITUZIONALE',
+        descrizioneAtto: 'LEGGE COSTITUZIONALE 11 febbraio 2022, n. 1',
+        dataEmanazione: '2022-02-11',
+      },
+      {
+        codiceRedazionale: '22G00002',
+        dataGU: '2022-01-07',
+        denominazioneAtto: 'DECRETO-LEGGE',
+        descrizioneAtto: 'DECRETO-LEGGE 7 gennaio 2022, n. 1',
+        dataEmanazione: '2022-01-07',
+      },
+    ]),
+  ]);
+  const ambiguous = await call({ from: '2022-01-01', to: '2022-01-31', modified_by: '1/2022' });
   failure(ambiguous, JsonRpcErrorCode.ValidationError, 'ambiguous_modifier', 'codice_redazionale');
-  expect(text(ambiguous)).toContain('24G94044');
-  expect(text(ambiguous)).toContain('24G94045');
+  const message =
+    'Several publications match the modifying act. Candidates: LEGGE COSTITUZIONALE 11 febbraio 2022, n. 1 (22G00019, 2022-02-22); DECRETO-LEGGE 7 gennaio 2022, n. 1 (22G00002, 2022-01-07).';
+  expect(ambiguous.structuredContent).toMatchObject({ error: { message } });
+  expect(
+    (ambiguous.structuredContent as { error: { data: { candidates: unknown } } }).error.data
+      .candidates,
+  ).toEqual([
+    {
+      codice_redazionale: '22G00019',
+      data_gu: '2022-02-22',
+      label: 'LEGGE COSTITUZIONALE 11 febbraio 2022, n. 1',
+    },
+    {
+      codice_redazionale: '22G00002',
+      data_gu: '2022-01-07',
+      label: 'DECRETO-LEGGE 7 gennaio 2022, n. 1',
+    },
+  ]);
+  expect(text(ambiguous)).toContain(message);
+  expect(feedBodies()).toEqual([]);
   failure(
     await call({ ...window, modified_by: 'not an act' }),
     JsonRpcErrorCode.NotFound,
@@ -676,6 +712,119 @@ it('bisects overflowing sub-ranges inside the active-date scan', async () => {
   });
 });
 
+const romeDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' });
+
+/** Answers each feed read by its Rome-day window: one covering an overflowing day gets the live 1502 refusal. */
+function overflowFeed(days: string[]) {
+  fetch.mockImplementation(async (url, init) => {
+    if (String(url).endsWith(search)) return Response.json(liveResolveL206);
+    const body = JSON.parse(String(init?.body)) as Record<string, string>;
+    const start = romeDay.format(new Date(String(body.dataInizioAggiornamento)));
+    const end = romeDay.format(new Date(String(body.dataFineAggiornamento)));
+    return days.some((day) => start <= day && day <= end)
+      ? Response.json(
+          { message: 'Numero di atti superiore al limite', code: '1502' },
+          { status: 400 },
+        )
+      : page([]);
+  });
+}
+
+it.each([
+  {
+    name: 'the whole window is the day',
+    input: { from: '2025-04-24', to: '2025-04-24' },
+    overflowing: ['2025-04-24'],
+    day: '2025-04-24',
+    offers: [],
+    never: ['from 2025-04-25', 'to 2025-04-23'],
+  },
+  {
+    name: 'the day starts the window',
+    input: { from: '2025-04-24', to: '2025-04-27' },
+    overflowing: ['2025-04-24'],
+    day: '2025-04-24',
+    offers: ['from 2025-04-25 and to 2025-04-27'],
+    never: ['to 2025-04-23'],
+  },
+  {
+    name: 'the day ends the window',
+    input: { from: '2025-04-21', to: '2025-04-24' },
+    overflowing: ['2025-04-24'],
+    day: '2025-04-24',
+    offers: ['from 2025-04-21 and to 2025-04-23'],
+    never: ['from 2025-04-25'],
+  },
+  {
+    name: 'the day sits inside a multi-year window',
+    input: { from: '2024-09-25', to: '2026-12-06' },
+    overflowing: ['2025-04-24'],
+    day: '2025-04-24',
+    offers: ['from 2024-09-25 and to 2025-04-23', 'from 2025-04-25 and to 2026-12-06'],
+    never: [],
+  },
+  {
+    name: 'the day opens a later calendar year of the window',
+    input: { from: '2024-12-30', to: '2025-01-02' },
+    overflowing: ['2025-01-01'],
+    day: '2025-01-01',
+    offers: ['from 2024-12-30 and to 2024-12-31', 'from 2025-01-02 and to 2025-01-02'],
+    never: [],
+  },
+  {
+    name: 'two days overflow',
+    input: { from: '2025-04-20', to: '2025-04-28' },
+    overflowing: ['2025-04-26', '2025-04-22'],
+    day: '2025-04-22',
+    offers: ['from 2025-04-20 and to 2025-04-21', 'from 2025-04-23 and to 2025-04-28'],
+    never: [],
+  },
+  {
+    name: 'the modifier publication day starts the read',
+    input: { from: '2026-11-01', to: '2026-11-14', modified_by: 'L. 206/2026' },
+    overflowing: ['2026-11-12'],
+    day: '2026-11-12',
+    offers: ['from 2026-11-13 and to 2026-11-14'],
+    never: ['to 2026-11-11'],
+  },
+  {
+    name: 'the day sits inside a modifier window',
+    input: { from: '2026-11-12', to: '2026-11-16', modified_by: 'L. 206/2026' },
+    overflowing: ['2026-11-14'],
+    day: '2026-11-14',
+    offers: ['from 2026-11-12 and to 2026-11-13', 'from 2026-11-15 and to 2026-11-16'],
+    never: [],
+  },
+])(
+  'names the overflowing day and the windows that skip it when $name',
+  async ({ input, overflowing, day, offers, never }) => {
+    overflowFeed(overflowing);
+    try {
+      const result = await call(input, 60_000);
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as {
+        error: { message: string; data: { recovery: { hint: string } } };
+      };
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'change_window_overflow', day },
+      });
+      expect(error.message).toContain(day);
+      const { hint } = error.data.recovery;
+      expect(hint).toContain('italylaw_list_versions');
+      for (const window of offers) expect(hint).toContain(window);
+      for (const window of never) expect(hint).not.toContain(window);
+      if (!offers.length) expect(hint).not.toMatch(/\bfrom \d/);
+      for (const part of [day, 'change_window_overflow', ...offers])
+        expect(text(result)).toContain(part);
+      expect(text(result)).toContain(error.message);
+      expect(text(result)).toContain(hint);
+    } finally {
+      fetch.mockReset();
+    }
+  },
+);
+
 it('fails with change_window_too_expensive when the deadline expires mid-backward-scan', async () => {
   const deadline = new AbortController();
   const originalTimeout = AbortSignal.timeout;
@@ -771,6 +920,12 @@ it('returns modifier_type_mismatch with verified candidates on a cited-type mism
   expect(text(multiple)).toContain('26G00244');
   expect(text(multiple)).toContain('26G00245');
   expect(text(multiple)).toContain('DECRETO LEGISLATIVO 30 novembre 2026, n. 220');
+  expect(multiple.structuredContent).toMatchObject({
+    error: {
+      message:
+        'The modifying act type does not match the verified number and year. Candidates: DECRETO-LEGGE 30 novembre 2026, n. 220 (26G00244, 2026-11-30); DECRETO LEGISLATIVO 30 novembre 2026, n. 220 (26G00245, 2026-12-01).',
+    },
+  });
   expect(feedBodies()).toEqual([]);
 
   fetch.mockClear();

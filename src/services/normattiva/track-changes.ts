@@ -38,6 +38,20 @@ function midnight(day: string) {
     : 0;
   return stamp - minutes * 60_000;
 }
+/**
+ * Recovery for a day the feed cannot list: the windows inside the caller's that skip it. `start` is the
+ * first day read (`from`, or a later modifier GU date), so no offered window is empty.
+ */
+function overflowHint(day: string, from: string, start: string, to: string) {
+  const windows = [
+    ...(day > start ? [`from ${from} and to ${dayAfter(day, -1)}`] : []),
+    ...(day < to ? [`from ${dayAfter(day, 1)} and to ${to}`] : []),
+  ];
+  const lifecycle = 'Use italylaw_list_versions for the lifecycle of a known act.';
+  return windows.length
+    ? `Skip ${day}: rerun italylaw_track_changes with ${windows.join(', then with ')}. ${lifecycle}`
+    : lifecycle;
+}
 type Modifier = {
   codice_redazionale: string;
   resolution: 'notice_code' | 'unresolved' | 'temporarily_unavailable' | 'resolved';
@@ -75,6 +89,19 @@ async function modifier(code: string, signal: AbortSignal): Promise<Modifier> {
   return result;
 }
 
+/** Candidate publications for a modifier error, listed for the message with `; ` since labels contain commas. */
+function modifierCandidates(acts: VerifiedActIdentity[]) {
+  const candidates = acts.map(({ codice_redazionale, data_gu, label }) => ({
+    codice_redazionale,
+    data_gu,
+    label,
+  }));
+  const listed = candidates
+    .map(({ codice_redazionale, data_gu, label }) => `${label} (${codice_redazionale}, ${data_gu})`)
+    .join('; ');
+  return { candidates, listed };
+}
+
 async function resolveModifier(
   ref: ActRef,
   caller: AbortSignal,
@@ -90,33 +117,17 @@ async function resolveModifier(
     throw error;
   });
   if (resolved.status === 'ambiguous') {
-    const candidates = resolved.candidates.map(({ codice_redazionale, data_gu }) => ({
-      codice_redazionale,
-      data_gu,
-    }));
-    const publications = candidates.map(
-      ({ codice_redazionale, data_gu }) => `${codice_redazionale} (${data_gu})`,
-    );
-    throw validationError(
-      `Several publications match the modifying act. Candidates: ${publications.join(', ')}.`,
-      {
-        reason: 'ambiguous_modifier',
-        candidates,
-      },
-    );
+    const { candidates, listed } = modifierCandidates(resolved.candidates);
+    throw validationError(`Several publications match the modifying act. Candidates: ${listed}.`, {
+      reason: 'ambiguous_modifier',
+      candidates,
+    });
   }
   if (resolved.status === 'not_found') {
     if (resolved.reason === 'cited_type_mismatch' && resolved.candidates?.length) {
-      const candidates = resolved.candidates.map(({ codice_redazionale, data_gu, label }) => ({
-        codice_redazionale,
-        data_gu,
-        label,
-      }));
-      const publications = candidates.map(
-        ({ codice_redazionale, data_gu, label }) => `${label} (${codice_redazionale}, ${data_gu})`,
-      );
+      const { candidates, listed } = modifierCandidates(resolved.candidates);
       throw validationError(
-        `The modifying act type does not match the verified number and year. Candidates: ${publications.join('; ')}.`,
+        `The modifying act type does not match the verified number and year. Candidates: ${listed}.`,
         {
           reason: 'modifier_type_mismatch',
           candidates,
@@ -154,6 +165,7 @@ export async function trackChanges(
   const modifyingAct = input.modified_by
     ? await resolveModifier(input.modified_by, caller, deadline, signal)
     : undefined;
+  const effectiveFrom = modifyingAct && from < modifyingAct.data_gu ? modifyingAct.data_gu : from;
   const entries = new Map<
     string,
     { act: VerifiedActIdentity; last_modified: string; codes: Set<string> }
@@ -169,9 +181,14 @@ export async function trackChanges(
       const data = await getNormattivaClient().changes(range, signal);
       if ('overflow' in data || data.numeroAttiTrovati >= 7000 || data.listaAtti.length >= 7000) {
         if (start === cursorEnd)
-          throw validationError('A single day reached the Normattiva feed limit.', {
-            reason: 'change_window_overflow',
-          });
+          throw validationError(
+            `The Normattiva change feed reached its 7,000-act limit on ${start}, and a single day cannot be read in parts.`,
+            {
+              reason: 'change_window_overflow',
+              day: start,
+              recovery: { hint: overflowHint(start, from, effectiveFrom, to) },
+            },
+          );
         const middle = dayAfter(
           start,
           Math.floor((Date.parse(cursorEnd) - Date.parse(start)) / DAY_MS / 2),
@@ -207,7 +224,6 @@ export async function trackChanges(
       cursorEnd = dayAfter(bounded, -1);
     }
   }
-  const effectiveFrom = modifyingAct && from < modifyingAct.data_gu ? modifyingAct.data_gu : from;
   try {
     for (let start = effectiveFrom; start <= to; ) {
       const year = start.slice(0, 4);

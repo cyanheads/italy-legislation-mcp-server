@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-11
+
+AKN cross-references link through the Normattiva URN resolver, acts published but not yet in force are served by italylaw_get_act and italylaw_list_versions, and recovery guidance fits each failure cause.
+
 ## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-06
 
 Accept unamended V exports, preserve child-doc annex labels and lifecycle URNs, guard art-just-text-akn comma parsing, and support suffixed letters and additional Italian citation forms.

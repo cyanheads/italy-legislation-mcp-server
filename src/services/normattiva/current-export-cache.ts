@@ -52,15 +52,23 @@ export function cacheCurrentExport(
   cachedBytes += archive.sizeBytes;
 }
 
-/** Read only a currently validated cache entry without making any upstream request. */
+function freshRecord(key: string, today: ISODate): CacheRecord | undefined {
+  const record = records.get(key);
+  return record?.extracted_on === today && Date.now() - record.validatedAt < validationIntervalMs
+    ? record
+    : undefined;
+}
+
+/**
+ * Read today's text from a currently validated cache entry without making any upstream request.
+ * An act still in vacatio legis has no text in force today, so its export is withheld here.
+ */
 export function readFreshExport(
   coordinates: ActCoordinates,
   today: ISODate,
 ): ExportArchive | undefined {
-  const record = records.get(actCoordinatesKey(coordinates));
-  return record?.extracted_on === today && Date.now() - record.validatedAt < validationIntervalMs
-    ? record
-    : undefined;
+  const record = freshRecord(actCoordinatesKey(coordinates), today);
+  return record && record.document.expression_date <= today ? record : undefined;
 }
 
 /** Drop cached text when the change feed confirms newer material. */
@@ -149,7 +157,7 @@ export async function getValidatedExport(
   const key = actCoordinatesKey(coordinates);
   while (true) {
     signal.throwIfAborted();
-    const fresh = readFreshExport(coordinates, today);
+    const fresh = freshRecord(key, today);
     if (fresh) return fresh;
     const record = records.get(key);
     if (!record || record.extracted_on !== today) return undefined;

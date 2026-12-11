@@ -11,6 +11,7 @@ import {
   sourceSchema,
   verifiedActIdentitySchema,
 } from '../../domain/contracts.js';
+import type { ExportArchive } from '../../services/normattiva/export-archive.js';
 
 /** Derive a continuation owner only from validated authentication claims. */
 export function exportOwner(auth: AuthContext | undefined): string | undefined {
@@ -76,7 +77,24 @@ export const exportOutputFields = {
     .describe('How to continue, disambiguate, or choose a different selector.'),
   expression_date: isoDateSchema
     .optional()
-    .describe('Date of the current expression recorded in Akoma Ntoso.'),
+    .describe(
+      'Date from which the exported text applies, as recorded in Akoma Ntoso. A date after extracted_on is the entry into force of an act published but not yet in force.',
+    ),
   extracted_on: isoDateSchema.optional().describe('Current export extraction day in Rome.'),
+  scheduled: z
+    .literal(true)
+    .optional()
+    .describe(
+      'Present when expression_date is after extracted_on: the act is not yet in force, and the text takes effect on expression_date.',
+    ),
   source: sourceSchema.describe('Normattiva attribution and usage notice.'),
 };
+
+/** Dating fields of a ready export; `scheduled` appears only for text that takes effect later. */
+export function exportDates({ document, extracted_on }: ExportArchive) {
+  return {
+    extracted_on,
+    expression_date: document.expression_date,
+    ...(document.expression_date > extracted_on && { scheduled: true as const }),
+  };
+}

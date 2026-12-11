@@ -31,6 +31,12 @@ export interface AknDocument {
     title?: string;
   };
   tree: LegalNode;
+  /**
+   * Present when the export is the original publication with no amendment: an undated `/ORIGINAL`
+   * ELI on the work alone, no ELI on the expression, and a lifecycle holding only the event dated
+   * on the Gazzetta Ufficiale publication day.
+   */
+  unamended_original?: true;
   versions: AknVersion[];
 }
 
@@ -134,7 +140,9 @@ function project(node: XmlElement | string): (LegalNode | string)[] {
 function parseIdentity(
   meta: XmlElement,
   act: XmlElement,
-): Pick<AknDocument, 'identity' | 'expression_date' | 'expression_mode'> {
+): Pick<AknDocument, 'identity' | 'expression_date' | 'expression_mode'> & {
+  workOnlyOriginal: boolean;
+} {
   const identification = child(meta, 'identification');
   const work = child(identification, 'FRBRWork');
   const expression = child(identification, 'FRBRExpression');
@@ -211,6 +219,8 @@ function parseIdentity(
     },
     expression_date,
     ...(expression_mode && { expression_mode }),
+    // A dated non-consolidated ELI was rejected above, so this `/ORIGINAL` is undated.
+    workOnlyOriginal: !expressionEli && workPath?.[5]?.toUpperCase() === 'ORIGINAL',
   };
 }
 
@@ -221,8 +231,12 @@ export function parseAkn(xml: string): AknDocument {
   const act = acts[0];
   const meta = child(act, 'meta');
   if (!act || !meta || acts.length !== 1 || !child(act, 'body')) throw unsafeXml();
-  const identity = parseIdentity(meta, act);
+  const { workOnlyOriginal, ...identity } = parseIdentity(meta, act);
   const { versions, bills } = readLifecycle(meta);
+  const unamended =
+    workOnlyOriginal &&
+    versions.length === 1 &&
+    versions[0]?.valid_from === identity.identity.data_gu;
   const tree: LegalNode = { kind: 'document', label: '', children: act.children.flatMap(project) };
-  return { ...identity, tree, versions, bills };
+  return { ...identity, ...(unamended && { unamended_original: true }), tree, versions, bills };
 }

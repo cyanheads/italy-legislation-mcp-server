@@ -7,7 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { isoDateSchema } from '../../../domain/contracts.js';
 import { getExport } from '../../../services/normattiva/export-service.js';
-import { exportInputFields, exportOutputFields, exportOwner } from '../export-schemas.js';
+import {
+  exportDates,
+  exportInputFields,
+  exportOutputFields,
+  exportOwner,
+} from '../export-schemas.js';
 
 const version = z
   .strictObject({
@@ -169,7 +174,7 @@ export const listVersionsTool = tool('italylaw_list_versions', {
     const result = await getExport({ ...input, owner: exportOwner(ctx.auth) }, ctx.signal);
     if (result.status !== 'ready') return result;
     const { act, archive, source } = result;
-    const { document, extracted_on } = archive;
+    const { document } = archive;
     const matching = document.versions
       .filter(({ valid_from }) => (!from || valid_from >= from) && (!to || valid_from <= to))
       .sort((a, b) => b.valid_from.localeCompare(a.valid_from));
@@ -180,8 +185,7 @@ export const listVersionsTool = tool('italylaw_list_versions', {
       status: 'ready' as const,
       act,
       source,
-      extracted_on,
-      expression_date: document.expression_date,
+      ...exportDates(archive),
       coverage_from: act.data_gu,
       versions,
       bills: document.bills,

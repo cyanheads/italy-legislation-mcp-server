@@ -103,7 +103,12 @@ export async function readExportArchive(
         document.expression_mode === 'original'
       )
         throw mismatch();
-      if (document.expression_date > selected.extracted_on) throw unsafeExport();
+      /**
+       * An unamended original published in vacatio legis carries its entry into force as the
+       * expression date. Any other export dated after its extraction is not the current text.
+       */
+      if (document.expression_date > selected.extracted_on && !document.unamended_original)
+        throw unsafeExport();
       return { document, extracted_on: selected.extracted_on, sizeBytes };
     } finally {
       zip.close();

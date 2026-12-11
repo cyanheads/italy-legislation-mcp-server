@@ -3,6 +3,8 @@
  * @module domain/legal-markup
  */
 
+import { aknReferenceUrl } from './akn-uri.js';
+
 const normattiva = 'https://www.normattiva.it';
 
 /** Render source whitespace without interpreting legal text as Markdown syntax. */
@@ -13,7 +15,11 @@ export function markupText(text: string): string {
     .replace(/</g, '&lt;');
 }
 
-/** Preserve link destinations and formatting across AKN and HTML. */
+/**
+ * Preserve link destinations and formatting across AKN and HTML. An `/akn/` href is an Akoma Ntoso
+ * identifier rather than a Normattiva web route: a verified state act links through the URN
+ * resolver, and every other AKN reference renders its label alone.
+ */
 export function markupElement(
   tag: string,
   text: string,
@@ -23,6 +29,11 @@ export function markupElement(
   if (tag === 'a' || tag === 'ref' || tag === 'img') {
     const source = tag === 'img' ? attributes.src : attributes.href;
     if (!source) return text;
+    const uri = source.trim();
+    if (tag !== 'img' && uri.startsWith('/akn/')) {
+      const resolver = aknReferenceUrl(uri);
+      return resolver ? preserveEdges(text, `[${text.trim() || resolver}](<${resolver}>)`) : text;
+    }
     const url = safeLink(source);
     const label = tag === 'img' ? markupText(attributes.alt ?? source) : text.trim() || source;
     const link = url
@@ -67,8 +78,10 @@ export function markupElement(
   }
 }
 
+/** Keep the source's leading and trailing whitespace; trim uses the same set as `\s`. */
 function preserveEdges(source: string, replacement: string): string {
-  return (source.match(/^\s*/)?.[0] ?? '') + replacement + (source.match(/\s*$/)?.[0] ?? '');
+  const leading = source.length - source.trimStart().length;
+  return source.slice(0, leading) + replacement + source.slice(source.trimEnd().length);
 }
 
 function safeLink(source: string): string | undefined {

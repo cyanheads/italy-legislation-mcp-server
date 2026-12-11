@@ -1,5 +1,11 @@
 /** src/domain/reference.ts — Verified Normattiva vocabulary, code aliases and locator builders. */
-import type { ActCoordinates, DateSelection, ISODate, ProvisionAddress } from './contracts.js';
+import type {
+  ActCoordinates,
+  ActIdentity,
+  DateSelection,
+  ISODate,
+  ProvisionAddress,
+} from './contracts.js';
 
 /** A published act type, optionally with an independently verified URN token. */
 export interface ActType {
@@ -201,12 +207,71 @@ export const CODE_ALIASES: readonly CodeAlias[] = [
   },
 ];
 
+/**
+ * Code annexes the Normattiva URN resolver (uri-res/N2Ls) opens with `:<annex>~art<n>`, verified per
+ * code against the page it serves. For the annex of D.Lgs. 104/2010 it serves the decree's preamble
+ * with or without the annex segment, so those articles cannot be linked.
+ */
+const resolverAnnexCodes = new Set([
+  'Codice civile',
+  'Codice penale',
+  'Codice di procedura civile',
+  'Codice della navigazione',
+  'Disposizioni sulla legge in generale',
+]);
+
+/**
+ * Whether the URN resolver opens an article in this annex of the act. Only a CODE_ALIASES code
+ * annex outside resolverAnnexCodes is known not to open; the annexes of other acts keep their
+ * article link.
+ */
+export function resolverOpensAnnex(
+  { type_code, number, enacted_on }: Pick<ActIdentity, 'type_code' | 'number' | 'enacted_on'>,
+  annex: number,
+): boolean {
+  const code = CODE_ALIASES.find(
+    (alias) =>
+      alias.type_code === type_code &&
+      alias.number === number &&
+      alias.enacted_on === enacted_on &&
+      alias.annex === annex,
+  );
+  return !code || resolverAnnexCodes.has(code.label);
+}
+
+/**
+ * Where the Normattiva URN resolver finds an article of an enacting act, matched against CODE_ALIASES
+ * by type code, number, and enactment date or year: `{ annex }` for a code annex it opens, `{}` for the
+ * main text (every act outside CODE_ALIASES included), or undefined when the article cannot be placed
+ * because the act carries several codes (R.D. 262/1942) or its annex is not one the resolver opens.
+ */
+export function resolverArticleAnnex(
+  typeCode: string,
+  enactedOn: string,
+  number: string,
+): { annex?: number } | undefined {
+  const matches = CODE_ALIASES.filter(
+    (alias) =>
+      alias.type_code === typeCode &&
+      alias.number === number &&
+      (alias.enacted_on === enactedOn || alias.enacted_on.startsWith(`${enactedOn}-`)),
+  );
+  if (new Set(matches.map((alias) => alias.annex)).size > 1) return undefined;
+  const annex = matches[0]?.annex;
+  if (annex === undefined) return {};
+  return matches.every((alias) => resolverAnnexCodes.has(alias.label)) ? { annex } : undefined;
+}
+
 /** Act number printed in an official label such as "LEGGE 7 agosto 1990, n. 241". */
 export function labelNumber(label: string): string | undefined {
   return /,\s*n\.\s*(\d+)/i.exec(label)?.[1];
 }
 
-/** Act-level URN:NIR for a type with a verified URN token. Only the Constitution has no number. */
+/**
+ * Act-level URN:NIR for a type with a verified URN token. Only the Constitution has no number.
+ * The date is the enactment date, or its year alone when the citing source gives only the year;
+ * the annual act number keeps a year-only URN unique.
+ */
 export function actUrn(
   type: ActType | undefined,
   enactedOn: ISODate | undefined,
@@ -230,15 +295,24 @@ export function normattivaEli(
   return `https://www.normattiva.it/eli/id/${data_gu.replaceAll('-', '/')}/${encodeURIComponent(codice_redazionale.toUpperCase())}/${original ? 'ORIGINAL' : 'CONSOLIDATED'}`;
 }
 
-/** Build the request URN from an act-level URN and an explicit article and version. */
+function versionSelector(selection: DateSelection | undefined): string {
+  if (!selection) return '';
+  return selection.kind === 'original' ? '@originale' : `!vig=${selection.as_of}`;
+}
+
+/** Build an article URN from an act-level URN, with an explicit version when one is selected. */
 export function articleUrn(
   urn: string,
   address: ProvisionAddress,
-  selection: DateSelection,
+  selection?: DateSelection,
 ): string {
   const annex = address.annex === undefined ? '' : `:${address.annex}`;
-  const version = selection.kind === 'original' ? '@originale' : `!vig=${selection.as_of}`;
-  return `${urn}${annex}~art${address.article}${address.suffix ?? ''}${version}`;
+  return `${urn}${annex}~art${address.article}${address.suffix ?? ''}${versionSelector(selection)}`;
+}
+
+/** An act-level URN at an explicit version. */
+export function versionedUrn(urn: string, selection: DateSelection): string {
+  return `${urn}${versionSelector(selection)}`;
 }
 
 /** Canonical resolver URL. The URN is a query value without a parameter name. */

@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseAkn } from '@/domain/akn.js';
 import { parseArticleHtml } from '@/domain/article-html.js';
+import { markupElement } from '@/domain/legal-markup.js';
 import {
   outlineCommi,
   outlineLegalText,
@@ -129,6 +130,7 @@ describe('Akoma Ntoso', () => {
     ]);
     expect(selectProvision(tree, { article: '1', comma: '2..01' })).toEqual({
       status: 'selector_absent',
+      cause: 'comma_absent',
     });
     expect(selectProvision(tree, { article: '1', annex: 2 })).toEqual({ status: 'article_absent' });
     const annex = selectProvision(tree, { article: '1', annex: 1 });
@@ -344,6 +346,144 @@ describe('Akoma Ntoso', () => {
   });
 });
 
+describe('AKN reference links', () => {
+  const n2ls = (urn: string) => `https://www.normattiva.it/uri-res/N2Ls?${urn}`;
+
+  it('keeps rendering absolute, root-relative, unsafe and empty non-AKN hrefs as before', () => {
+    expect(markupElement('ref', ' fonte ', { href: '/eli/id/2000/01/05/000G0001/ORIGINAL' })).toBe(
+      ' [fonte](<https://www.normattiva.it/eli/id/2000/01/05/000G0001/ORIGINAL>) ',
+    );
+    expect(markupElement('ref', '', { href: '/fonte' })).toBe(
+      '[/fonte](<https://www.normattiva.it/fonte>)',
+    );
+    expect(markupElement('ref', ' \n', { href: '/fonte' })).toBe(
+      ' \n[/fonte](<https://www.normattiva.it/fonte>) \n',
+    );
+    expect(markupElement('b', '\n testo\t', {})).toBe('\n **testo**\t');
+    expect(
+      markupElement('a', 'D.LGS. 209', {
+        href: 'http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2024-12-31;209',
+      }),
+    ).toBe(
+      '[D.LGS. 209](<http://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2024-12-31;209>)',
+    );
+    expect(
+      markupElement('ref', 'ECLI', { href: 'https://e-justice.europa.eu/ecli/ECLI::::' }),
+    ).toBe('[ECLI](<https://e-justice.europa.eu/ecli/ECLI::::>)');
+    expect(markupElement('ref', 'nota', { href: 'javascript:void(0)' })).toBe(
+      'nota (javascript:void(0))',
+    );
+    expect(markupElement('ref', 'nota', { href: '' })).toBe('nota');
+  });
+
+  it('links mapped AKN hrefs through the URN resolver and prints the label of the others', () => {
+    const law = n2ls('urn:nir:stato:legge:1990-08-07;241');
+    expect(
+      markupElement('ref', ' articolo 240 ', {
+        href: '/akn/it/act/regioDecreto/stato/1930-10-19/1398/!main#art_240-com3',
+      }),
+    ).toBe(` [articolo 240](<${n2ls('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art240')}>) `);
+    expect(
+      markupElement('a', 'art. 2', {
+        href: ' /akn/it/act/legge/stato/1990-08-07/241/!main#art_2 ',
+      }),
+    ).toBe(`[art. 2](<${n2ls('urn:nir:stato:legge:1990-08-07;241~art2')}>)`);
+    expect(markupElement('ref', '', { href: '/akn/it/act/legge/stato/1990-08-07/241/!main' })).toBe(
+      `[${law}](<${law}>)`,
+    );
+    expect(
+      markupElement('ref', ' direttiva (UE) 2024/2853 ', {
+        href: '/akn/it/act/direttivaUe/eu/2024/2853/!main',
+      }),
+    ).toBe(' direttiva (UE) 2024/2853 ');
+    expect(markupElement('ref', '', { href: '/akn/it/act/direttivaUe/eu/2024/2853/!main' })).toBe(
+      '',
+    );
+    expect(markupElement('ref', 'progetto', { href: '/akn/it/bill/camera/2024/1/!main' })).toBe(
+      'progetto',
+    );
+  });
+
+  it('renders AKN references the same in act headings, act text and article HTML', () => {
+    const { tree } = parseAkn(
+      xml
+        .replace(
+          '<heading>Il <i>testo</i></heading>',
+          `<heading>Attuazione dell'<ref href="/akn/it/act/costituzione/stato/1947-12-27/const/!main#art_9">articolo 9</ref></heading>`,
+        )
+        .replace(
+          '<ref href="/eli/id/2000/01/05/000G0001/ORIGINAL">fonte</ref>',
+          '<ref href="/akn/it/act/decretoLegislativo/stato/1993/385/!main#art_1-com2">articolo 1 del TUB</ref> e <ref href="/akn/it/act/regolamento//2022/2065/!main#art_6-par3">regolamento (UE) 2022/2065</ref>',
+        ),
+    );
+    const article = selectProvision(tree, { article: '1' });
+    expect(article.status === 'found' && renderLegalText(article.node)).toBe(
+      `Art. 1 Attuazione dell'[articolo 9](<${n2ls('urn:nir:stato:costituzione:1947-12-27~art9')}>)\n\n01. Prima ((**modifica**)) [articolo 1 del TUB](<${n2ls('urn:nir:stato:decreto.legislativo:1993;385~art1')}>) e regolamento (UE) 2022/2065 dopo.\n\na) Voce *interna*.\n\n2. Secondo comma.`,
+    );
+
+    const html = parseArticleHtml(
+      '<div class="article-num-akn">Art. 1</div><div class="art-comma-div-akn"><span class="comma-num-akn">1.</span> Vedi <a href="/akn/it/act/legge/stato/1990-08-07/241/!main#art_2-com3">articolo 2 della legge n. 241 del 1990</a> e <a href="/akn/it/act/decreto/ministero.finanze/1999-05-31/164/!main">decreto n. 164</a>.</div>',
+    );
+    const comma = selectProvision(html, { article: '1', comma: '1' });
+    expect(comma.status === 'found' && comma.nodes.map(renderLegalText)).toEqual([
+      `1. Vedi [articolo 2 della legge n. 241 del 1990](<${n2ls('urn:nir:stato:legge:1990-08-07;241~art2')}>) e decreto n. 164.`,
+    ]);
+  });
+
+  it.each([
+    ['normattiva-047U0001.xml', 19, 5, 0],
+    ['normattiva-26G00231.xml', 133, 53, 2],
+    ['normattiva-26G00244.xml', 186, 83, 1],
+  ])(
+    'renders %s with %i resolver links, %i of them at an article and %i through a code annex, and no AKN path',
+    (fixture, links, articles, annexed) => {
+      const text = renderLegalText(parseAkn(readFixture(fixture)).tree);
+      const urls = [
+        ...text.matchAll(/\]\(<(https:\/\/www\.normattiva\.it\/uri-res\/N2Ls\?[^>]+)>\)/g),
+      ].map((match) => match[1] ?? '');
+      expect(urls).toHaveLength(links);
+      expect(urls.filter((url) => url.includes('~art'))).toHaveLength(articles);
+      expect(urls.filter((url) => /:\d+~art/.test(url))).toHaveLength(annexed);
+      expect(text).not.toContain('/akn/');
+    },
+  );
+
+  it('renders each 26G00231 reference form as a resolver link or its plain label', () => {
+    const text = renderLegalText(parseAkn(readFixture('normattiva-26G00231.xml')).tree);
+    for (const [label, urn] of [
+      ['articoli 76', 'urn:nir:stato:costituzione:1947-12-27~art76'],
+      ['articolo 240, terzo', 'urn:nir:stato:regio.decreto:1930-10-19;1398:1~art240'],
+      ['decreto legislativo n. 385 del 1993', 'urn:nir:stato:decreto.legislativo:1993;385'],
+    ] as const) {
+      expect(text).toContain(`[${label}](<${n2ls(urn)}>)`);
+    }
+    for (const label of [
+      'articolo 1227 del codice civile',
+      'regolamento (UE) 2017/745',
+      'direttiva (UE) 2024/2853',
+      'a 11-bis',
+    ]) {
+      expect(text).toContain(label);
+      expect(text).not.toContain(`[${label}`);
+    }
+  });
+
+  it('renders link labels and inline formatting in linear time', () => {
+    const shapes = [
+      ['long interior run', (n: number) => `x${'\n'.repeat(n)}y`],
+      ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
+      ['breaks throughout', (n: number) => `x${'  \r\n'.repeat(n / 4)}y`],
+    ] as const;
+    const akn = '/akn/it/act/legge/stato/2000-01-01/1/!main#art_2';
+    expect(markupElement('ref', ' x ', { href: akn })).toBe(
+      ` [x](<${n2ls('urn:nir:stato:legge:2000-01-01;1~art2')}>) `,
+    );
+    assertLinearTime((text) => markupElement('ref', text, { href: akn }), shapes);
+    assertLinearTime((text) => markupElement('a', text, { href: '/fonte' }), shapes);
+    assertLinearTime((text) => markupElement('b', text, {}), shapes);
+  }, 0);
+});
+
 describe('article HTML', () => {
   const articleHeader = '<div class="article-num-akn">Art. 1</div>';
   const invalidArticle = expect.objectContaining({
@@ -396,6 +536,7 @@ describe('article HTML', () => {
     expect(selectProvision(tree, { article: '1' })).toEqual({ status: 'article_absent' });
     expect(selectProvision(tree, { article: '01', comma: '1', letter: 'c' })).toEqual({
       status: 'selector_absent',
+      cause: 'letter_absent',
     });
   });
 
@@ -545,6 +686,7 @@ describe('article HTML', () => {
     expect(outlineCommi(article.node).map((item) => item.label)).toEqual(['1']);
     expect(selectProvision(tree, { article: '1', comma: '2' }, { articleResponse: true })).toEqual({
       status: 'selector_absent',
+      cause: 'comma_absent',
     });
     const comma1 = selectProvision(tree, { article: '1', comma: '1' }, { articleResponse: true });
     expect(comma1.status).toBe('found');
@@ -564,14 +706,14 @@ describe('article HTML', () => {
         { article: '11', comma: '1', letter: 'soppresso' },
         { articleResponse: true },
       ),
-    ).toEqual({ status: 'selector_absent' });
+    ).toEqual({ status: 'selector_absent', cause: 'letter_absent' });
     expect(
       selectProvision(
         tree,
         { article: '11', comma: '1', letter: 'abrogato' },
         { articleResponse: true },
       ),
-    ).toEqual({ status: 'selector_absent' });
+    ).toEqual({ status: 'selector_absent', cause: 'letter_absent' });
     const letterA = selectProvision(
       tree,
       { article: '11', comma: '1', letter: 'a' },
@@ -726,7 +868,7 @@ describe('article HTML', () => {
         { article: '2', comma: '1', letter: 'nota' },
         { articleResponse: true },
       ),
-    ).toEqual({ status: 'selector_absent' });
+    ).toEqual({ status: 'selector_absent', cause: 'letter_absent' });
     const wholeComma = selectProvision(
       nonLetterTree,
       { article: '2', comma: '1' },
@@ -757,6 +899,62 @@ describe('article HTML', () => {
       ],
     ]);
   }, 0);
+});
+
+describe('provision selectors', () => {
+  const article = (body: string) => `<h2 class="article-num-akn">Art. 5</h2>${body}`;
+  const comma = (label: string, body: string) =>
+    `<div class="art-comma-div-akn"><span class="comma-num-akn">${label}</span> ${body}</div>`;
+  const letter = (label: string) =>
+    `<div class="art-lettera-div-akn"><span class="lettera-num-akn">${label}</span> Lettera.</div>`;
+  const tree = parseArticleHtml(
+    article(
+      comma('1.', `Alinea:${letter('a)')}${letter('b)')}`) +
+        comma('2.', 'Doppio.') +
+        comma('2.', 'Ripetuto.') +
+        comma('3.', 'Ultimo.'),
+    ),
+  );
+  const absences = [
+    [{ comma: '9' }, 'comma_absent'],
+    [{ comma: '9', letter: 'a' }, 'comma_absent'],
+    [{ comma: '1..9' }, 'comma_absent'],
+    [{ comma: '9..3' }, 'comma_absent'],
+    [{ comma: '3..1' }, 'comma_absent'],
+    [{ comma: '1', letter: 'z' }, 'letter_absent'],
+    [{ comma: '2' }, 'comma_repeated'],
+    [{ comma: '2', letter: 'a' }, 'comma_repeated'],
+    [{ comma: '1..2' }, 'comma_repeated'],
+    [{ comma: '2..3' }, 'comma_repeated'],
+    [{ comma: '3..2' }, 'comma_repeated'],
+  ] as const;
+
+  it('keeps every selector miss, letters, and ranges spanning a repeated label', () => {
+    const whole = selectProvision(tree, { article: '5' });
+    if (whole.status !== 'found') throw new Error('Expected art. 5.');
+    expect(outlineCommi(whole.node).map((item) => item.label)).toEqual(['1', '2', '2', '3']);
+    const spanning = selectProvision(tree, { article: '5', comma: '1..3' });
+    expect(spanning.status === 'found' && spanning.nodes.map(renderLegalText)).toEqual([
+      '1. Alinea:\n\na) Lettera.\n\nb) Lettera.',
+      '2. Doppio.',
+      '2. Ripetuto.',
+      '3. Ultimo.',
+    ]);
+    const letterB = selectProvision(tree, { article: '5', comma: '1', letter: 'b' });
+    expect(letterB.status === 'found' && letterB.nodes.map(renderLegalText)).toEqual([
+      'b) Lettera.',
+    ]);
+    for (const [address] of absences) {
+      expect(selectProvision(tree, { article: '5', ...address }).status).toBe('selector_absent');
+    }
+  });
+
+  it.each(absences)('reports %j as %s', (address, cause) => {
+    expect(selectProvision(tree, { article: '5', ...address })).toEqual({
+      status: 'selector_absent',
+      cause,
+    });
+  });
 });
 
 // Verbatim Normattiva articoloHtml captures from live API responses.

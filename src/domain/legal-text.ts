@@ -51,9 +51,18 @@ interface Part {
   path: string;
 }
 
+/**
+ * Why a comma or letter selector on an existing article matched nothing: no comma carries the
+ * label (or a range endpoint is missing or out of order), the comma lacks the letter, or the
+ * comma label (or a range endpoint) is printed more than once.
+ */
+export type SelectorAbsence = 'comma_absent' | 'letter_absent' | 'comma_repeated';
+
 type ProvisionSelection =
   | { status: 'found'; node: LegalNode; nodes: LegalNode[] }
-  | { status: 'article_absent' | 'selector_absent' | 'unsupported_address' };
+  | { status: 'selector_absent'; cause: SelectorAbsence }
+  | { status: 'article_absent' }
+  | { status: 'unsupported_address' };
 
 const articleLabel =
   /^(?:\(\(\s*)?art(?:icolo)?\.?\s+(\d+(?:(?:\s*-\s*|\s+)(?:bis|ter|quater|quinquies|sexies|septies|octies|novies|decies|[a-z]+decies|vicies))?)(?![\w-])/i;
@@ -193,7 +202,7 @@ function findArticles(node: LegalNode): LegalNode[] {
   });
 }
 
-/** Resolve article, comma range, or a letter on a single comma. */
+/** Resolve article, comma range, or a letter on a single comma. A selector miss names its cause. */
 export function selectProvision(
   tree: LegalNode,
   address: ProvisionAddress,
@@ -223,28 +232,32 @@ export function selectProvision(
   const commi = descendants(node, 'comma');
   const labels = commi.map((comma) => legalLabel('comma', comma.label));
   if (!labels.some(Boolean)) return { status: 'unsupported_address' };
+  const repeated = (comma: string | undefined) =>
+    labels.indexOf(comma) !== labels.lastIndexOf(comma);
   const selector = address.comma.toLowerCase();
   const exact = commi[labels.indexOf(selector)];
   if (exact) {
-    if (labels.indexOf(selector) !== labels.lastIndexOf(selector))
-      return { status: 'selector_absent' };
+    if (repeated(selector)) return { status: 'selector_absent', cause: 'comma_repeated' };
     if (!address.letter) return { status: 'found', node, nodes: [exact] };
     const letter = descendants(exact, 'letter').find(
       (item) => legalLabel('letter', item.label) === address.letter?.toLowerCase(),
     );
-    return letter ? { status: 'found', node, nodes: [letter] } : { status: 'selector_absent' };
+    return letter
+      ? { status: 'found', node, nodes: [letter] }
+      : { status: 'selector_absent', cause: 'letter_absent' };
   }
 
   const range = /^(\d+(?:-[a-z]+)?)(?:\.\.|-)(\d+(?:-[a-z]+)?)$/i.exec(selector);
-  if (!range || address.letter) return { status: 'selector_absent' };
+  if (!range || address.letter) return { status: 'selector_absent', cause: 'comma_absent' };
   const start = labels.indexOf(range[1]);
   const end = labels.indexOf(range[2]);
-  return start >= 0 &&
-    end >= start &&
-    labels.lastIndexOf(range[1]) === start &&
-    labels.lastIndexOf(range[2]) === end
+  if (start < 0 || end < 0) return { status: 'selector_absent', cause: 'comma_absent' };
+  // A repeated endpoint outranks a reversed range: no reordering of the endpoints can select it.
+  if (repeated(range[1]) || repeated(range[2]))
+    return { status: 'selector_absent', cause: 'comma_repeated' };
+  return end >= start
     ? { status: 'found', node, nodes: commi.slice(start, end + 1) }
-    : { status: 'selector_absent' };
+    : { status: 'selector_absent', cause: 'comma_absent' };
 }
 
 function numberedCommi(node: LegalNode): { number: string; node: LegalNode }[] {

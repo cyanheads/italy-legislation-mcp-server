@@ -3,9 +3,9 @@
  * @module domain/akn-lifecycle
  */
 
+import { aknActUrn, parseAknActUri } from './akn-uri.js';
 import { attr, child, children, unsafeXml, type XmlElement } from './akn-xml.js';
 import { isoDateSchema } from './contracts.js';
-import { ACT_TYPES, type ActType, actUrn } from './reference.js';
 
 interface VersionSource {
   date?: string;
@@ -30,30 +30,16 @@ export interface AknBill {
   uri?: string;
 }
 
-function normalizeActTypeKey(value: string): string {
-  return value.toLowerCase().replace(/[\s._-]+/g, '');
-}
-
-const actTypeByLabel = new Map<string, ActType>(
-  ACT_TYPES.filter((entry) => entry.urn_token).map((entry) => [
-    normalizeActTypeKey(entry.label),
-    entry,
-  ]),
-);
 const billUri = /(?::ddl:|scheda\.progetto\.legge)/i;
 
+/** Lifecycle sources carry act fields only for a full calendar date; a year alone keeps the raw URI. */
 function source(uri: string): VersionSource {
-  const matched = /^\/akn\/it\/act\/([^/]+)\/([^/]+)\/(\d{4}-\d{2}-\d{2})\/([^/]+)(?:\/|$)/.exec(
-    uri,
-  );
-  const [, type, issuer, date, number] = matched ?? [];
-  const parsedDate = date ? isoDateSchema.safeParse(date) : undefined;
-  if (!type || !issuer || !parsedDate?.success || !number) return { uri };
-  const actType = actTypeByLabel.get(normalizeActTypeKey(type));
-  const positiveNumber = /^\d+$/.test(number) && Number(number) > 0 ? number : undefined;
-  const urn =
-    issuer.toLowerCase() === 'stato' ? actUrn(actType, parsedDate.data, positiveNumber) : undefined;
-  return { uri, type, issuer, date: parsedDate.data, number, ...(urn && { urn }) };
+  const ref = parseAknActUri(uri);
+  const date = ref && isoDateSchema.safeParse(ref.date);
+  if (!ref?.type || !ref.issuer || !ref.number || !date?.success) return { uri };
+  const urn = aknActUrn(ref);
+  const { type, issuer, number } = ref;
+  return { uri, type, issuer, date: date.data, number, ...(urn && { urn }) };
 }
 
 function links(value: string | undefined): string[] {

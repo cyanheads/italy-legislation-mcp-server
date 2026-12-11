@@ -443,7 +443,12 @@ describe('MCP provision contract', () => {
           scheduled: false,
           text_source: 'article',
         },
-        { address: { article: '01', comma: '9' }, status: 'not_found', reason: 'selector_absent' },
+        {
+          address: { article: '01', comma: '9' },
+          status: 'not_found',
+          reason: 'selector_absent',
+          guidance: expect.stringContaining('set outline to true, and omit comma and letter'),
+        },
       ],
       unprocessed: [],
     });
@@ -667,7 +672,9 @@ describe('MCP provision contract', () => {
         {
           status: 'not_found',
           reason: 'date_before_publication',
-          guidance: expect.stringContaining('italylaw_list_versions'),
+          guidance: expect.stringMatching(
+            /published on 2000-01-05\b.*as_of on or after 2000-01-05/,
+          ),
         },
       ],
     });
@@ -826,12 +833,17 @@ describe('MCP change and reference contracts', () => {
       'Check the dates',
     );
     exchanges.push(['/ricerca/aggiornati', page([], 7000)]);
+    const overflow = await advance(
+      runToolContract(trackChangesTool, { from: '2024-03-31', to: '2024-03-31' }),
+    );
     failure(
-      await advance(runToolContract(trackChangesTool, { from: '2024-03-31', to: '2024-03-31' })),
+      overflow,
       JsonRpcErrorCode.ValidationError,
       'change_window_overflow',
       'italylaw_list_versions',
     );
+    expect(overflow.structuredContent).toMatchObject({ error: { data: { day: '2024-03-31' } } });
+    expect(text(overflow)).toContain('2024-03-31');
   });
 
   it('returns a typed deadline error when the change feed cannot be read completely', async () => {
@@ -856,6 +868,9 @@ describe('MCP change and reference contracts', () => {
     expect(identifiers).toMatchObject({
       identifiers: expect.arrayContaining([expect.stringContaining('((…))')]),
     });
+    const errors = success(await runToolContract(listReferenceTool, { topic: 'errors' }));
+    const feedLimit = (errors as { errors: string[] }).errors.find((line) => line.includes('1502'));
+    expect(feedLimit).toMatch(/single day .*cannot be narrowed/);
     expect(fetch).not.toHaveBeenCalled();
   });
 

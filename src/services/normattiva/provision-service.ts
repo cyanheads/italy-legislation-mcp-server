@@ -16,6 +16,7 @@ import {
   type LegalNode,
   outlineCommi,
   renderLegalText,
+  type SelectorAbsence,
   selectProvision,
 } from '../../domain/legal-text.js';
 import { actCoordinatesKey } from '../../domain/reference.js';
@@ -26,8 +27,16 @@ import { provisionUrl, readProvisionArticle } from './provision-detail.js';
 
 const articleAbsent =
   'Call italylaw_get_act for the article outline or italylaw_list_versions for validity dates.';
-const unsupportedAddress =
-  'Open the official act link or use italylaw_get_act for the current outline. The requested selector could not be verified.';
+const selectorAbsent: Record<SelectorAbsence, string> = {
+  comma_absent:
+    'No comma in this article matches the requested label or range. A range needs both endpoints printed, the first before the second. To list the printed comma labels, retry italylaw_get_provision with the same article and version, set outline to true, and omit comma and letter: a kept comma repeats selector_absent, and a kept letter fails the call with invalid_selection.',
+  letter_absent:
+    'The comma exists, but no letter in it carries the requested label. Retry italylaw_get_provision with the same article, comma and version and omit letter: the comma text shows its lettere. The outline lists commi, not lettere.',
+  comma_repeated:
+    'This article prints the requested comma label more than once, so the label selects no single comma and cannot be a range endpoint. Retry italylaw_get_provision with the same article and version and omit comma and letter to read the whole article, or select a range whose endpoints are each printed once and which spans the repeated label. The outline repeats the label, so retrying with it repeats selector_absent.',
+};
+// Without a URN, the only article route ignores the requested date and has no original version.
+const currentFormOnly = "Normattiva serves this act's articles only in their current form";
 const outlineGuidance =
   'Call italylaw_get_provision again with an exact comma label or an inclusive range of listed labels. Add letter for a single comma.';
 const unnumberedOutlineGuidance =
@@ -38,19 +47,30 @@ function invalidSelection(message: string) {
   return validationError(message, { reason: 'invalid_selection' });
 }
 
+/** A rendered selection; an unsupported address carries no guidance because every caller supplies its own. */
+type Rendered =
+  | Exclude<ProvisionResult, { status: 'unsupported_address' }>
+  | { address: ProvisionAddress; status: 'unsupported_address' };
+
 function renderResult(
   tree: LegalNode,
   address: ProvisionAddress,
   outline: boolean,
   textSource: 'article' | 'current_export',
   partialGuidance?: string,
-): ProvisionResult {
+): Rendered {
   const result = selectProvision(tree, address, { articleResponse: textSource === 'article' });
-  if (result.status === 'unsupported_address') {
-    return { address, status: 'unsupported_address', guidance: unsupportedAddress };
+  if (result.status === 'unsupported_address') return { address, status: 'unsupported_address' };
+  if (result.status === 'article_absent') {
+    return { address, status: 'not_found', reason: 'article_absent', guidance: articleAbsent };
   }
-  if (result.status !== 'found') {
-    return { address, status: 'not_found', reason: result.status, guidance: articleAbsent };
+  if (result.status === 'selector_absent') {
+    return {
+      address,
+      status: 'not_found',
+      reason: 'selector_absent',
+      guidance: selectorAbsent[result.cause],
+    };
   }
   const { node, nodes } = result;
   const label = node.label;
@@ -92,13 +112,16 @@ async function readOne(
       status: 'not_found',
       address,
       reason: 'date_before_publication',
-      guidance: articleAbsent,
+      guidance: act.urn
+        ? `This act was published on ${act.data_gu}, after the requested as_of date. Repeat italylaw_get_provision with as_of on or after ${act.data_gu}.`
+        : `This act was published on ${act.data_gu}, after the requested date. ${currentFormOnly}, so repeat italylaw_get_provision without a date to read its current text.`,
     };
   }
   const result = await readProvisionArticle(act, address, date, today, exactPublication, signal);
   const url = provisionUrl(act, address, date);
   const link = url ? { normattiva_url: url } : {};
   const current = date.kind === 'date' && date.as_of === today;
+  const actLink = `the official Normattiva act link${act.normattiva_url ? ` (${act.normattiva_url})` : ''}`;
   const fragmentGuidance = current
     ? 'Normattiva may have returned only the first fragment. Call italylaw_get_act for the full current article.'
     : 'Normattiva may have returned only the first fragment. Open the official Normattiva reference for the requested version.';
@@ -164,7 +187,7 @@ async function readOne(
     case 'not_yet_in_force': {
       const retry = act.urn
         ? `Repeat italylaw_get_provision with as_of set to ${result.valid_from} or later, or set original to true.`
-        : `Retry italylaw_get_provision on or after ${result.valid_from}, or open the official Normattiva act link${act.normattiva_url ? ` (${act.normattiva_url})` : ''}.`;
+        : `${currentFormOnly}, so its text cannot be read through this server before that date, whichever date the request asks for. Repeat the call without a date on or after ${result.valid_from} (Rome date), or open ${actLink}.`;
       return {
         status: 'not_found',
         address,
@@ -174,6 +197,12 @@ async function readOne(
         guidance: `This provision enters into force on ${result.valid_from}. ${retry}`,
       };
     }
+    case 'not_yet_readable':
+      return {
+        status: 'unsupported_address',
+        address,
+        guidance: `This provision enters into force on ${result.valid_from}. ${currentFormOnly}, so the text in force on the requested date can be read from ${result.valid_from} (Rome date). Repeat this call on or after that date, or open ${actLink}.`,
+      };
     case 'attachment_index':
       return {
         status: 'unsupported_address',
@@ -190,8 +219,23 @@ async function readOne(
         guidance:
           'Choose the intended publication and repeat with its codice_redazionale and data_gu.',
       };
-    case 'unsupported_address':
-      return { status: 'unsupported_address', address, guidance: unsupportedAddress };
+    case 'unsupported_address': {
+      let guidance: string;
+      if (act.urn) {
+        guidance = current
+          ? "Normattiva's article service could not return this address. Open the official Normattiva reference in normattiva_url, or call italylaw_get_act for the current outline."
+          : "Normattiva's article service could not return this address for the requested version. Open the official Normattiva reference in normattiva_url, which keeps the requested version.";
+      } else if (current) {
+        guidance = `Normattiva's article service could not return this address for this act. Open ${actLink}.`;
+      } else {
+        const version =
+          date.kind === 'original'
+            ? 'its original text'
+            : 'the text in force on the requested date';
+        guidance = `${currentFormOnly}, so ${version} cannot be read through this server. Open ${actLink}.`;
+      }
+      return { status: 'unsupported_address', address, ...link, guidance };
+    }
     case 'unverified_fragment':
       return fromCurrentExport(true) ?? fragmentUnavailable;
     case 'upstream_refused':

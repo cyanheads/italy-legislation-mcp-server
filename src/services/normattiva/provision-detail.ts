@@ -25,6 +25,8 @@ import {
   isConstitution,
   labelNumber,
   normattivaUrnUrl,
+  resolverOpensAnnex,
+  versionedUrn,
 } from '../../domain/reference.js';
 import { actFromDetail, detailPublicationDate } from './act-from-detail.js';
 import { getNormattivaClient } from './normattiva-client.js';
@@ -50,7 +52,7 @@ interface Article {
 type ArticleRead =
   | Article
   | { status: 'article_absent' | 'attachment_index' | 'unsupported_address' }
-  | { status: 'not_yet_in_force'; valid_from: ISODate }
+  | { status: 'not_yet_in_force' | 'not_yet_readable'; valid_from: ISODate }
   | { status: 'unverified_fragment' }
   | { status: 'upstream_refused'; retry_after_seconds?: number }
   | { status: 'ambiguous'; candidates: VerifiedActIdentity[] };
@@ -236,13 +238,20 @@ function coordinatesRequest(
   };
 }
 
-/** An official reference retains the exact article and original or dated selector. */
+/**
+ * An official reference retains the exact article and original or dated selector. An article in a
+ * code annex the resolver cannot open (the c.p.a.) links the act at that version instead.
+ */
 export function provisionUrl(
   act: VerifiedActIdentity,
   address: ProvisionAddress,
   date: DateSelection,
 ): string | undefined {
-  return act.urn ? normattivaUrnUrl(articleUrn(act.urn, address, date)) : undefined;
+  if (!act.urn) return undefined;
+  const opensArticle = address.annex === undefined || resolverOpensAnnex(act, address.annex);
+  return normattivaUrnUrl(
+    opensArticle ? articleUrn(act.urn, address, date) : versionedUrn(act.urn, date),
+  );
 }
 
 /** Read the uniquely verified requested article and retain only its evidenced validity. */
@@ -369,16 +378,17 @@ export async function readProvisionArticle(
   }
   if (detail.articoloDataInizioVigenza === '0') {
     const end = compactDate(detail.articoloDataFineVigenza);
-    if (
-      selection.kind === 'date' &&
-      end &&
-      selection.as_of <= end &&
-      hasAbsenceMarker(selected.node)
-    ) {
-      if (end >= today && end < '9999-12-31') {
-        return { status: 'not_yet_in_force', valid_from: nextIsoDate(end) };
+    if (selection.kind === 'date' && end && hasAbsenceMarker(selected.node)) {
+      const scheduled = end >= today && end < '9999-12-31';
+      if (selection.as_of <= end) {
+        return scheduled
+          ? { status: 'not_yet_in_force', valid_from: nextIsoDate(end) }
+          : { status: 'article_absent' };
       }
-      return { status: 'article_absent' };
+      // The coordinates route ignores the requested date, so it serves no text until entry into force.
+      if (useCoordinates && scheduled) {
+        return { status: 'not_yet_readable', valid_from: nextIsoDate(end) };
+      }
     }
     throw invalidArticle('Normattiva returned an unrecognized article absence placeholder.');
   }

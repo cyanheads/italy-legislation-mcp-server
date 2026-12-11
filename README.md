@@ -79,7 +79,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 - `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. Omit `part` for the whole outline
 - For a large code, start with `depth: 1`. A node with `children_omitted` has more entries. Pass its `path` as `part` with `outline: true, depth: 2` to see its immediate children.
-- Reads the current text only, from Normattiva's Akoma Ntoso export: `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
+- Reads the current text only, from Normattiva's Akoma Ntoso export. An unamended act published but not yet in force returns its published text with `scheduled: true` and its entry-into-force date as `expression_date`. `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
 - `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label), `not_found`, or `ambiguous`
 
 ---
@@ -97,7 +97,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 - Inclusive `from` and `to` Rome dates, both or neither; omitted, today and the six days before. `limit` (default 25) and `offset` page the rows, newest change first
 - To find the acts a decree amended, pass its citation or GU coordinates as `modified_by` and start the window at its GU publication date. The total and pages cover changes that name that decree.
 - Each row is one act and change date (`last_modified`) with `modifiers[]`, each a Gazzetta code whose `resolution` is `resolved` (with the modifying `act`), `notice_code`, `unresolved`, or `temporarily_unavailable`
-- A single day that fills Normattiva's change feed fails as `change_window_overflow`; a window too large to read within the call deadline fails as `change_window_too_expensive`, so split it
+- A single day that fills Normattiva's change feed fails as `change_window_overflow`, naming the day and the windows that skip it; a window too large to read within the call deadline fails as `change_window_too_expensive`, so split it
 
 ---
 

@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-06 10:24:16
+Generated on: 2026-12-11 11:20:41
 
 ```text
 italy-legislation-mcp-server/
@@ -144,6 +144,7 @@ italy-legislation-mcp-server/
 │   │   └── server-config.ts
 │   ├── domain/
 │   │   ├── akn-lifecycle.ts
+│   │   ├── akn-uri.ts
 │   │   ├── akn-xml.ts
 │   │   ├── akn.ts
 │   │   ├── article-html.ts
@@ -183,26 +184,31 @@ italy-legislation-mcp-server/
 │   └── index.ts
 ├── tests/
 │   ├── domain/
+│   │   ├── akn-uri.test.ts
 │   │   ├── citations.test.ts
 │   │   └── legal-documents.test.ts
 │   ├── fixtures/
 │   │   ├── normattiva-047U0001.xml
 │   │   ├── normattiva-26G00231.xml
 │   │   ├── normattiva-26G00244.xml
+│   │   ├── normattiva-26G00245.xml
 │   │   ├── normattiva-l127-1997-art6.html
 │   │   └── normattiva-tuir-art10.html
 │   ├── helpers/
+│   │   ├── export-upstream.ts
 │   │   ├── fixtures.ts
 │   │   └── linear-time.ts
 │   ├── services/
 │   │   ├── normattiva/
-│   │   │   └── normattiva-client.test.ts
+│   │   │   ├── normattiva-client.test.ts
+│   │   │   └── provision-detail.test.ts
 │   │   └── pagination.test.ts
 │   └── tools/
 │       ├── citation-identities.test.ts
 │       ├── citation-overflow.test.ts
 │       ├── export-fixture.ts
 │       ├── export-integrity.test.ts
+│       ├── export-vacatio.test.ts
 │       ├── italylaw-contract.test.ts
 │       ├── legacy-celex.test.ts
 │       ├── provision-recovery.test.ts

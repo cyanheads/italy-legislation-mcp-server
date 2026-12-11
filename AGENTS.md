@@ -163,7 +163,7 @@ src/
     reference.ts                        # Act types, code aliases, URN and ELI builders
     celex.ts                            # CELEX IDs from EU references in act titles
     article-html.ts                     # Article HTML → legal text tree
-    akn.ts, akn-xml.ts, akn-lifecycle.ts  # Akoma Ntoso reader: text tree, lifecycle events, bills
+    akn.ts, akn-xml.ts, akn-lifecycle.ts, akn-uri.ts  # Akoma Ntoso reader: text tree, lifecycle events, bills, act URIs (tokens, verified URNs, resolver links)
     legal-text.ts, legal-markup.ts      # Outline, part and provision selection, Markdown rendering
   services/
     normattiva/

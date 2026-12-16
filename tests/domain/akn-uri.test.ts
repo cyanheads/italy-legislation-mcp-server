@@ -3,7 +3,7 @@
  * @module tests/domain/akn-uri.test
  */
 import { describe, expect, it } from 'vitest';
-import { aknReferenceUrl, parseAknActUri } from '@/domain/akn-uri.js';
+import { aknActUrn, aknReferenceUrl, parseAknActUri } from '@/domain/akn-uri.js';
 import { markupElement } from '@/domain/legal-markup.js';
 import { assertLinearTime } from '../helpers/linear-time.js';
 
@@ -123,7 +123,7 @@ describe('aknReferenceUrl', () => {
     ['#art_com2', 'no leading article number'],
     ['#art_N', 'no article digits'],
     ['#art_5.1', 'a dotted article label'],
-    ['#art_70quindecies', 'an article suffix outside the legal suffix vocabulary'],
+    ['#art_70foo', 'an article suffix outside the legal suffix vocabulary'],
     ['#art_9BIS', 'an upper-case suffix'],
     ['#preambolo', 'a non-article fragment'],
   ])('links the act when the fragment %s carries %s', (fragment) => {
@@ -330,5 +330,222 @@ describe('aknReferenceUrl', () => {
       ],
       ['breaks throughout', (n) => `/akn/it/act/legge/stato/2000/1#art_1${'  \r\n'.repeat(n / 4)}`],
     ]);
+  }, 0);
+
+  it.each([
+    ['/akn/it/act/direttivaUe/eu/1989/391/!main', 'direttiva 89/391/CEE', '31989L0391'],
+    ['/akn/it/act/direttivaUe/eu/1989/0391/!main', 'direttiva 89/391/CEE', '31989L0391'],
+    ['/akn/it/act/direttivaUe/eu/1950/1/!main', 'direttiva 50/1/CEE', '31950L0001'],
+    ['/akn/it/act/direttivaUe/eu/2099/9999/!main', 'direttiva (UE) 2099/9999', '32099L9999'],
+    ['/akn/it/act/direttivaUe/eu/2014/1949/!main', 'direttiva 2014/1949/UE', '32014L1949'],
+    ['/akn/it/act/direttivaUe/eu/2015/1950/!main', 'direttiva (UE) 2015/1950', '32015L1950'],
+    ['/akn/it/act/direttivaUe/eu/2018/1972/!main', 'direttiva (UE) 2018/1972', '32018L1972'],
+    [
+      '/akn/it/act/direttivaUe/eu/2024/2853/!main#art_3-num6',
+      'direttiva (UE) 2024/2853',
+      '32024L2853',
+    ],
+    ['/akn/it/act/direttivaUe/eu/1984/156/!main', 'direttiva 84/ 156/CEE', '31984L0156'],
+    ['/akn/it/act/direttivaUe/eu/1998/71/!main', 'direttiva 13 ottobre 1998, n. 71', '31998L0071'],
+    ['/akn/it/act/direttivaUe/eu/2002/19/!main', 'direttive 2002/19/CE', '32002L0019'],
+    [
+      '/akn/it/act/direttivaUe/eu/2006/123/!main',
+      'articolo 12 della Direttiva 2006/123/CE',
+      '32006L0123',
+    ],
+    ['/akn/it/act/direttivaUe/eu/1995/46/!main', 'direttiva 95/46/CE (regolamento', '31995L0046'],
+    ['/akn/it/act/direttivaUe/eu/1998/79/!main', 'direttiva 98/79/CE e la decisione', '31998L0079'],
+    ['/akn/it/act/DIRETTIVAUE/EU/2024/2853', '*direttiva* (UE) 2024/2853', '32024L2853'],
+  ])('links directive %s (%s) to EUR-Lex CELEX %s', (uri, label, celex) => {
+    expect(aknReferenceUrl(uri, label)).toBe(
+      `https://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:${celex}`,
+    );
+  });
+
+  it.each<[string, string | undefined, string]>([
+    ['/akn/it/act/direttivaUe/eu/1989/391/!main', undefined, 'missing label'],
+    ['/akn/it/act/direttivaUe/eu/1989/391/!main', '', 'empty label'],
+    ['/akn/it/act/direttivaUe/eu/1989/391/!main', '   ', 'whitespace label'],
+    ['/akn/it/act/direttivaUe/stato/2024/2853/!main', 'direttiva (UE) 2024/2853', 'non-eu issuer'],
+    ['/akn/it/act/direttivaUe//2024/2853/!main', 'direttiva (UE) 2024/2853', 'empty issuer'],
+    ['/akn/it/act/direttivaUe/e.u./2024/2853/!main', 'direttiva (UE) 2024/2853', 'dotted issuer'],
+    ['/akn/it/act/direttivaUe/eu/1949/1/!main', 'direttiva 49/1/CEE', 'year before 1950'],
+    ['/akn/it/act/direttivaUe/eu/2100/1/!main', 'direttiva (UE) 2100/1', 'year after 2099'],
+    ['/akn/it/act/direttivaUe/eu/1989-06-12/391/!main', 'direttiva 89/391/CEE', 'full date'],
+    ['/akn/it/act/direttivaUe/eu/1989/0/!main', 'direttiva 89/0/CEE', 'number zero'],
+    ['/akn/it/act/direttivaUe/eu/1989/0000/!main', 'direttiva 89/0/CEE', 'all-zero number'],
+    ['/akn/it/act/direttivaUe/eu/1989/10000/!main', 'direttiva 89/10000/CEE', 'five-digit number'],
+    ['/akn/it/act/direttivaUe/eu/1989/00391/!main', 'direttiva 89/391/CEE', 'padded five digits'],
+    ['/akn/it/act/direttivaUe/eu/1989/12a/!main', 'direttiva 89/12/CEE', 'non-numeric number'],
+    ['/akn/it/act/direttivaUe/eu/1960/2000/!main', 'direttiva 2000/60/CE', 'swapped 1960/2000'],
+    ['/akn/it/act/direttivaUe/eu/1924/2014/!main', 'direttiva 2014/24/UE', 'swapped 1924/2014'],
+    ['/akn/it/act/direttivaUe/eu/1923/2014/!main', 'direttiva 2014/23/UE', 'swapped 1923/2014'],
+    ['/akn/it/act/direttivaUe/eu/1997/2016/!main', 'direttiva (UE) 2016/97', 'swapped 1997/2016'],
+    [
+      '/akn/it/act/direttivaUe/eu/2014/1950/!main',
+      'direttiva 2014/1950/UE',
+      'swapped boundary 2014/1950',
+    ],
+    [
+      '/akn/it/act/direttivaUe/eu/2017/2394/!main',
+      'regolamento (UE) 2017/2394 e la direttiva',
+      'regolamento before number',
+    ],
+    [
+      '/akn/it/act/direttivaUe/eu/2010/227/!main',
+      'decisione 2010/227/UE e la direttiva',
+      'decisione before number',
+    ],
+    ['/akn/it/act/direttivaUe/eu/2021/23/!main', '(UE) 2021/23', 'missing direttiva'],
+    [
+      '/akn/it/act/direttivaUe/eu/2017/2394/!main',
+      '(UE) 2017/2394 e la direttiva',
+      'direttiva only after number',
+    ],
+    [
+      '/akn/it/act/direttivaUe/eu/2010/227/!main',
+      '2010/227/UE della Commissione',
+      'mistagged decision',
+    ],
+    ['/akn/it/act/direttivaUe/eu/1997/7/!main', '97/7/CE', 'bare list continuation'],
+    ['/akn/it/act/direttivaUe/eu/2024/1/!main', 'predirettiva (UE) 2024/1', 'partial word match'],
+    ['/akn/it/act///2000/54/!main', 'direttiva 2000/54/CE', 'empty type'],
+  ])('leaves directive %s unmapped when %s (%s)', (uri, label) => {
+    expect(aknReferenceUrl(uri, label)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      '/akn/it/act/regolamento//2022/2065/!main#art_6-par3',
+      'regolamento (UE) 2022/2065',
+      '32022R2065',
+    ],
+    ['/akn/it/act/regolamento/eu/2016/679/!main', 'Regolamento (UE)2016/679', '32016R0679'],
+    ['/akn/it/act/regolamento/stato/2016/0679', 'regolamento (ue) 2016/679', '32016R0679'],
+    [
+      '/akn/it/act/regolamento/ministero.sviluppo.economico/2017/2394/!main',
+      'regolamento (UE) 2017/2394',
+      '32017R2394',
+    ],
+    [
+      '/akn/it/act/regolamento/autorita.garante.concorrenza.mercato/2018/302/!main',
+      'regolamento (UE) 2018/302',
+      '32018R0302',
+    ],
+    ['/akn/it/act/regolamento//2004/261/!main', 'Regolamento (CE) 2004/261', '32004R0261'],
+    ['/akn/it/act/regolamento//1992/2407/!main', 'regolamento (CEE) n. 2407/92', '31992R2407'],
+    ['/akn/it/act/regolamento//1950/1/!main', 'regolamento ( cee ) 1/50', '31950R0001'],
+    ['/akn/it/act/Regolamento//2099/9999/!main', 'regolamento ( ce ) 2099/9999', '32099R9999'],
+  ])('links regulation %s (%s) to EUR-Lex CELEX %s', (uri, label, celex) => {
+    expect(aknReferenceUrl(uri, label)).toBe(
+      `https://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:${celex}`,
+    );
+  });
+
+  it.each<[string, string | undefined, string]>([
+    ['/akn/it/act/regolamento//2022/2065/!main', undefined, 'missing label'],
+    ['/akn/it/act/regolamento//2022/2065/!main', '', 'empty label'],
+    ['/akn/it/act/regolamento//2020/1070/!main', 'regolamento 2020/1070', 'no EU marker'],
+    ['/akn/it/act/regolamento//2008/1272/!main', 'regolamento 1272/2008', 'no EU marker'],
+    ['/akn/it/act/regolamento//1992/2407/!main#art_8', 'articoli 8', 'article-only label'],
+    [
+      '/akn/it/act/regolamento//2020/2093/!main',
+      'regolamento (Euratom) 2020/2093',
+      'Euratom out of scope',
+    ],
+    [
+      '/akn/it/act/regolamento//1987/3954/!main',
+      'regolamento (CEEA) n. 3954/87',
+      'CEEA out of scope',
+    ],
+    [
+      '/akn/it/act/regolamento//2020/2093/!main',
+      'regolamento (UE, Euratom) 2020/2093',
+      'composite marker',
+    ],
+    ['/akn/it/act/regolamento//2015-11-25/2120/!main', 'regolamento (UE) 2015/2120', 'full date'],
+    ['/akn/it/act/regolamento//1949/1/!main', 'regolamento (CEE) 1/49', 'year before 1950'],
+    ['/akn/it/act/regolamento//2100/1/!main', 'regolamento (UE) 2100/1', 'year after 2099'],
+    ['/akn/it/act/regolamento//2022/0/!main', 'regolamento (UE) 2022/0', 'number zero'],
+    ['/akn/it/act/regolamento//2022/0000/!main', 'regolamento (UE) 2022/0', 'all-zero number'],
+    [
+      '/akn/it/act/regolamento//2022/10000/!main',
+      'regolamento (UE) 2022/10000',
+      'five-digit number',
+    ],
+    [
+      '/akn/it/act/regolamento//2022/00679/!main',
+      'regolamento (UE) 2022/679',
+      'padded five digits',
+    ],
+    ['/akn/it/act/regolamento//2022/1a/!main', 'regolamento (UE) 2022/1', 'non-numeric number'],
+  ])('leaves regulation %s unmapped when %s (%s)', (uri, label) => {
+    expect(aknReferenceUrl(uri, label)).toBeUndefined();
+  });
+
+  it('keeps aknActUrn unmapped for EU directives and regulations', () => {
+    for (const uri of [
+      '/akn/it/act/direttivaUe/eu/2024/2853/!main',
+      '/akn/it/act/regolamento//2022/2065/!main',
+    ]) {
+      const ref = parseAknActUri(uri);
+      expect(ref).toBeDefined();
+      if (ref) expect(aknActUrn(ref)).toBeUndefined();
+    }
+  });
+
+  it('evaluates worst-case EU reference labels and URIs in linear time', () => {
+    const dirUri = '/akn/it/act/direttivaUe/eu/2024/2853/!main';
+    const regUri = '/akn/it/act/regolamento//2022/2065/!main';
+    const expectUndefined = (fn: (value: string) => string | undefined) => (value: string) => {
+      if (fn(value) !== undefined) throw new Error('Expected unmapped reference');
+    };
+    const expectDir = (value: string) => {
+      if (
+        aknReferenceUrl(dirUri, value) !==
+        'https://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:32024L2853'
+      ) {
+        throw new Error('Expected mapped directive');
+      }
+    };
+    assertLinearTime(
+      expectUndefined((label) => aknReferenceUrl(dirUri, label)),
+      [
+        ['long digits without slash', (n) => `1${'1'.repeat(n)}`],
+        [
+          'digits spaces slash non-digit',
+          (n) => `${'1'.repeat(n / 4)}${' '.repeat(n / 4)}/${' '.repeat(n / 4)}x`,
+        ],
+        [
+          'non-digit spaces slash digits',
+          (n) => `a${' '.repeat(n / 4)}/${' '.repeat(n / 4)}${'1'.repeat(n / 4)}`,
+        ],
+        ['alternating non-matching slashes', (n) => 'a / 1 / '.repeat(n / 8)],
+        ['repeated slashes', (n) => '/'.repeat(n)],
+        ['one long line ending in a break', (n) => `${'x1 y'.repeat(n / 4)}\ny`],
+        ['breaks throughout', (n) => `1${'  \r\n'.repeat(n / 4)}/`],
+      ],
+    );
+    assertLinearTime(expectDir, [
+      ['directive with trailing digit run', (n) => `direttiva ${'9'.repeat(n)}`],
+      ['directive long line ending in break', (n) => `direttiva ${'§1 x'.repeat(n / 4)}\ny`],
+      ['directive breaks throughout', (n) => `direttiva${'  \r\n'.repeat(n / 4)}1/2`],
+    ]);
+    assertLinearTime(
+      expectUndefined((label) => aknReferenceUrl(regUri, label)),
+      [
+        ['repeated open-paren space', (n) => '( '.repeat(n / 2)],
+        ['unclosed (UE with spaces', (n) => `(UE${' '.repeat(n)}x`],
+        ['one long line ending in a break', (n) => `${'(x) '.repeat(n / 4)}\ny`],
+        ['breaks throughout', (n) => `(${'  \r\n'.repeat(n / 4)}`],
+      ],
+    );
+    assertLinearTime(
+      expectUndefined((uri) => aknReferenceUrl(uri, 'regolamento (UE) 2022/2065')),
+      [
+        ['long regolamento issuer', (n) => `/akn/it/act/regolamento/${'a'.repeat(n)}/2022/0`],
+        ['long regolamento number', (n) => `/akn/it/act/regolamento//2022/${'1'.repeat(n)}`],
+      ],
+    );
   }, 0);
 });

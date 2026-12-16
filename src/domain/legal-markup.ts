@@ -3,9 +3,11 @@
  * @module domain/legal-markup
  */
 
-import { aknReferenceUrl } from './akn-uri.js';
+import { aknReferenceUrl, euRegulationUrl } from './akn-uri.js';
 
 const normattiva = 'https://www.normattiva.it';
+const normattivaHosts = new Set(['normattiva.it', 'www.normattiva.it']);
+const bareYearRegulationUrn = /^urn:nir:[^:;\s]*:regolamento:(\d{4});(\d+)$/i;
 
 /** Render source whitespace without interpreting legal text as Markdown syntax. */
 export function markupText(text: string): string {
@@ -16,9 +18,11 @@ export function markupText(text: string): string {
 }
 
 /**
- * Preserve link destinations and formatting across AKN and HTML. An `/akn/` href is an Akoma Ntoso
- * identifier rather than a Normattiva web route: a verified state act links through the URN
- * resolver, and every other AKN reference renders its label alone.
+ * Preserve link destinations and formatting across AKN and HTML. An `/akn/` href links verified
+ * state acts through the Normattiva URN resolver and confirmed EU directives or regulations to
+ * EUR-Lex; other AKN references render their label alone. Bare-year `regolamento` links targeting
+ * Normattiva `N2Ls` or bare `urn:nir:` are rewritten to EUR-Lex when confirmed by label and
+ * otherwise stripped to plain text; full-date `regolamento` links stay untouched.
  */
 export function markupElement(
   tag: string,
@@ -30,9 +34,15 @@ export function markupElement(
     const source = tag === 'img' ? attributes.src : attributes.href;
     if (!source) return text;
     const uri = source.trim();
-    if (tag !== 'img' && uri.startsWith('/akn/')) {
-      const resolver = aknReferenceUrl(uri);
-      return resolver ? preserveEdges(text, `[${text.trim() || resolver}](<${resolver}>)`) : text;
+    if (tag !== 'img') {
+      const isAkn = uri.startsWith('/akn/');
+      const regulation = isAkn ? undefined : bareYearRegulation(uri);
+      if (isAkn || regulation) {
+        const resolver = regulation
+          ? euRegulationUrl(regulation.year, regulation.number, text)
+          : aknReferenceUrl(uri, text);
+        return resolver ? preserveEdges(text, `[${text.trim() || resolver}](<${resolver}>)`) : text;
+      }
     }
     const url = safeLink(source);
     const label = tag === 'img' ? markupText(attributes.alt ?? source) : text.trim() || source;
@@ -76,6 +86,42 @@ export function markupElement(
     default:
       return text;
   }
+}
+
+function decodeOnce(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function extractRegulationUrn(uri: string): string | undefined {
+  if (/^urn:nir:/i.test(uri)) return uri;
+  if (!uri.startsWith('/') && !/^https?:\/\//i.test(uri)) return undefined;
+  const url = URL.parse(uri, normattiva);
+  if (
+    !url ||
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    !normattivaHosts.has(url.hostname) ||
+    url.port ||
+    url.username ||
+    url.password ||
+    !url.search
+  ) {
+    return undefined;
+  }
+  return decodeOnce(url.pathname)?.toLowerCase() === '/uri-res/n2ls'
+    ? decodeOnce(url.search.slice(1))
+    : undefined;
+}
+
+function bareYearRegulation(uri: string): { year: string; number: string } | undefined {
+  const urn = extractRegulationUrn(uri);
+  if (!urn) return undefined;
+  const cut = urn.search(/[~#!]/);
+  const match = bareYearRegulationUrn.exec(cut === -1 ? urn : urn.slice(0, cut));
+  return match?.[1] && match[2] ? { year: match[1], number: match[2] } : undefined;
 }
 
 /** Keep the source's leading and trailing whitespace; trim uses the same set as `\s`. */

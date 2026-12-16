@@ -202,6 +202,32 @@ function findArticles(node: LegalNode): LegalNode[] {
   });
 }
 
+/**
+ * The part of the tree an annex selector covers. An article response is already the attachment
+ * requested by its position, and only its first article prints an `ALLEGATO` number. That number is
+ * lower than the position when an unnumbered attachment, such as an index, precedes it; a higher one
+ * belongs to another attachment. An act export holds every attachment and labels it by its printed
+ * number, so a label is trusted only at the requested position: after an index, `Allegato 2` is the
+ * third attachment.
+ */
+function annexScope(
+  tree: LegalNode,
+  annex: number | undefined,
+  articleResponse: boolean,
+): LegalNode | undefined {
+  if (annex === undefined) return tree;
+  const annexes = descendants(tree, 'annex').map((node) => ({
+    node,
+    printed: Number(/^allegato\s+(\d+)(?:\.|\s|$)/i.exec(node.label)?.[1]),
+  }));
+  const [only, second] = annexes;
+  if (articleResponse && !only) return tree;
+  if (articleResponse && only && !second && only.printed < annex) return only.node;
+  const [match, duplicate] = annexes.filter(({ printed }) => printed === annex);
+  if (!match || duplicate) return undefined;
+  return articleResponse || annexes.indexOf(match) === annex - 1 ? match.node : undefined;
+}
+
 /** Resolve article, comma range, or a letter on a single comma. A selector miss names its cause. */
 export function selectProvision(
   tree: LegalNode,
@@ -209,20 +235,7 @@ export function selectProvision(
   { articleResponse = false }: { articleResponse?: boolean } = {},
 ): ProvisionSelection {
   const target = [address.article, address.suffix].filter(Boolean).join('-').toLowerCase();
-  const label = address.annex;
-  const annexes = descendants(tree, 'annex');
-  const annexMatches =
-    label === undefined
-      ? []
-      : annexes.filter(
-          (annex) => Number(/^allegato\s+(\d+)(?:\.|\s|$)/i.exec(annex.label)?.[1]) === label,
-        );
-  const scope =
-    label === undefined || (articleResponse && annexes.length === 0)
-      ? tree
-      : annexMatches.length === 1
-        ? annexMatches[0]
-        : undefined;
+  const scope = annexScope(tree, address.annex, articleResponse);
   const articles = scope?.kind === 'article' ? [scope] : scope ? findArticles(scope) : [];
   const matches = articles.filter((node) => legalLabel('article', node.label) === target);
   const node = matches[0];

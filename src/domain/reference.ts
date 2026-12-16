@@ -23,7 +23,11 @@ export const ACT_TYPES: readonly ActType[] = [
   { code: 'PCS', label: 'DECRETO DEL CAPO PROVVISORIO DELLO STATO' },
   { code: 'DDD', label: 'DECRETO DEL DUCE' },
   { code: 'FAC', label: 'DECRETO DEL DUCE DEL FASCISMO, CAPO DEL GOVERNO' },
-  { code: 'PCM_DPC', label: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI' },
+  {
+    code: 'PCM_DPC',
+    label: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
+    urn_token: 'decreto.del.presidente.del.consiglio.dei.ministri',
+  },
   {
     code: 'PPR',
     label: 'DECRETO DEL PRESIDENTE DELLA REPUBBLICA',
@@ -51,7 +55,7 @@ export const ACT_TYPES: readonly ActType[] = [
   { code: 'PLC', label: 'LEGGE COSTITUZIONALE', urn_token: 'legge.costituzionale' },
   { code: 'POR', label: 'ORDINANZA' },
   { code: 'PRD', label: 'REGIO DECRETO', urn_token: 'regio.decreto' },
-  { code: 'PRL', label: 'REGIO DECRETO-LEGGE' },
+  { code: 'PRL', label: 'REGIO DECRETO-LEGGE', urn_token: 'regio.decreto.legge' },
   { code: 'RDL', label: 'REGIO DECRETO LEGISLATIVO' },
   { code: 'D10', label: 'REGOLAMENTO' },
 ];
@@ -88,6 +92,7 @@ export function findActType(value: string): ActType | undefined {
 /** A code name with the date and article location of its enacting act. */
 export interface CodeAlias {
   alias: string;
+  /** Position of the code among the act's attachments on Normattiva, which can differ from the printed Allegato number. */
   annex?: number;
   enacted_on: ISODate;
   label: string;
@@ -197,69 +202,75 @@ export const CODE_ALIASES: readonly CodeAlias[] = [
     enacted_on: '1942-03-30',
     annex: 1,
   }),
+  // Normattiva publishes the decree's index as attachment 1, so the code printed as Allegato 1 is attachment 2.
   {
     alias: 'c.p.a.',
     label: 'Codice del processo amministrativo',
     type_code: 'PLL',
     number: '104',
     enacted_on: '2010-07-02',
-    annex: 1,
+    annex: 2,
   },
 ];
 
-/**
- * Code annexes the Normattiva URN resolver (uri-res/N2Ls) opens with `:<annex>~art<n>`, verified per
- * code against the page it serves. For the annex of D.Lgs. 104/2010 it serves the decree's preamble
- * with or without the annex segment, so those articles cannot be linked.
- */
-const resolverAnnexCodes = new Set([
-  'Codice civile',
-  'Codice penale',
-  'Codice di procedura civile',
-  'Codice della navigazione',
-  'Disposizioni sulla legge in generale',
-]);
+/** Compare type tokens whatever separators or casing a source spells them with. */
+export function typeTokenKey(value: string): string {
+  return value.toLowerCase().replace(/[\s._-]+/g, '');
+}
 
-/**
- * Whether the URN resolver opens an article in this annex of the act. Only a CODE_ALIASES code
- * annex outside resolverAnnexCodes is known not to open; the annexes of other acts keep their
- * article link.
- */
-export function resolverOpensAnnex(
-  { type_code, number, enacted_on }: Pick<ActIdentity, 'type_code' | 'number' | 'enacted_on'>,
-  annex: number,
-): boolean {
-  const code = CODE_ALIASES.find(
-    (alias) =>
-      alias.type_code === type_code &&
-      alias.number === number &&
-      alias.enacted_on === enacted_on &&
-      alias.annex === annex,
+/** Codes by the token official references name them with: the code's name without `di`, `del` or `della`. */
+const codesByToken = new Map<string, CodeAlias>(
+  CODE_ALIASES.filter((code) => code.number).map((code) => [
+    typeTokenKey(code.label.replace(/\b(?:di|del|della)\s/g, '')),
+    code,
+  ]),
+);
+
+/** The code a type token such as `codice.procedura.penale` names. */
+export function findCodeByToken(token: string): CodeAlias | undefined {
+  return codesByToken.get(typeTokenKey(token));
+}
+
+/** Whether the cited date, in full or as a year alone, and number are those of the act enacting this code. */
+export function isCodeAct(code: CodeAlias, enactedOn: string, number: string): boolean {
+  return (
+    code.number === number &&
+    (code.enacted_on === enactedOn || code.enacted_on.slice(0, 4) === enactedOn)
   );
-  return !code || resolverAnnexCodes.has(code.label);
 }
 
 /**
- * Where the Normattiva URN resolver finds an article of an enacting act, matched against CODE_ALIASES
- * by type code, number, and enactment date or year: `{ annex }` for a code annex it opens, `{}` for the
- * main text (every act outside CODE_ALIASES included), or undefined when the article cannot be placed
- * because the act carries several codes (R.D. 262/1942) or its annex is not one the resolver opens.
+ * Annex holding the articles of an enacting act, from the codes it enacts: `{ annex }` for a code
+ * published as an attachment, `{}` for the main text (every act outside CODE_ALIASES included), or
+ * undefined when the act carries several codes (R.D. 262/1942), so a bare article is in neither for sure.
  */
-export function resolverArticleAnnex(
+export function codeArticleAnnex(
   typeCode: string,
   enactedOn: string,
   number: string,
 ): { annex?: number } | undefined {
-  const matches = CODE_ALIASES.filter(
-    (alias) =>
-      alias.type_code === typeCode &&
-      alias.number === number &&
-      (alias.enacted_on === enactedOn || alias.enacted_on.startsWith(`${enactedOn}-`)),
+  const annexes = new Set(
+    CODE_ALIASES.filter(
+      (code) => code.type_code === typeCode && isCodeAct(code, enactedOn, number),
+    ).map((code) => code.annex),
   );
-  if (new Set(matches.map((alias) => alias.annex)).size > 1) return undefined;
-  const annex = matches[0]?.annex;
-  if (annex === undefined) return {};
-  return matches.every((alias) => resolverAnnexCodes.has(alias.label)) ? { annex } : undefined;
+  if (annexes.size > 1) return undefined;
+  const [annex] = annexes;
+  return annex === undefined ? {} : { annex };
+}
+
+/** Whether this annex of the act is a code verified in CODE_ALIASES. */
+export function isCodeAnnex(
+  { type_code, number, enacted_on }: Pick<ActIdentity, 'type_code' | 'number' | 'enacted_on'>,
+  annex: number,
+): boolean {
+  return CODE_ALIASES.some(
+    (code) =>
+      code.type_code === type_code &&
+      code.number === number &&
+      code.enacted_on === enacted_on &&
+      code.annex === annex,
+  );
 }
 
 /** Act number printed in an official label such as "LEGGE 7 agosto 1990, n. 241". */
@@ -280,6 +291,20 @@ export function actUrn(
   if (!type?.urn_token || !enactedOn) return undefined;
   if (type.code === 'COS') return `urn:nir:stato:${type.urn_token}:${enactedOn}`;
   return number ? `urn:nir:stato:${type.urn_token}:${enactedOn};${number}` : undefined;
+}
+
+/**
+ * Types whose URN the resolver opens but the article API answers with "atto non trovato" for every
+ * article and version.
+ */
+const linkOnlyTypes = new Set(['PRL']);
+
+/** The act-level URN the article API reads by, its only route to a past, future or original version. */
+export function articleApiUrn({
+  type_code,
+  urn,
+}: Pick<ActIdentity, 'type_code' | 'urn'>): string | undefined {
+  return type_code && linkOnlyTypes.has(type_code) ? undefined : urn;
 }
 
 /** A stable cache key with both GU coordinates. */
@@ -308,11 +333,6 @@ export function articleUrn(
 ): string {
   const annex = address.annex === undefined ? '' : `:${address.annex}`;
   return `${urn}${annex}~art${address.article}${address.suffix ?? ''}${versionSelector(selection)}`;
-}
-
-/** An act-level URN at an explicit version. */
-export function versionedUrn(urn: string, selection: DateSelection): string {
-  return `${urn}${versionSelector(selection)}`;
 }
 
 /** Canonical resolver URL. The URN is a query value without a parameter name. */

@@ -26,6 +26,15 @@ export class ConnectionReset extends McpError {
   }
 }
 
+/** Whether a read failed because Normattiva closed the connection, on its last attempt too. */
+export function endedInReset(error: unknown): boolean {
+  // The retry wraps the last attempt's error as its cause.
+  return (
+    error instanceof ConnectionReset ||
+    (error instanceof Error && error.cause instanceof ConnectionReset)
+  );
+}
+
 class PacerShed extends McpError {
   constructor() {
     super(

@@ -132,7 +132,9 @@ export const provisionAddressSchema = z
       .int()
       .positive()
       .optional()
-      .describe('Number of the annex containing the article, if applicable.'),
+      .describe(
+        'Annex containing the article, if applicable, counted in the order Normattiva publishes the attachments. An unnumbered attachment such as an index makes it higher than the printed number.',
+      ),
     comma: z
       .string()
       .trim()

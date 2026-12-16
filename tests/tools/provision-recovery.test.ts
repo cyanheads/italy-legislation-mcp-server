@@ -5,18 +5,26 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
 import { actFromDetail } from '@/services/normattiva/act-from-detail.js';
 import { cacheCurrentExport } from '@/services/normattiva/current-export-cache.js';
+import { getProvision } from '@/services/normattiva/provision-service.js';
+import { readFixture } from '../helpers/fixtures.js';
 
 const act = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
 const attachmentIndex =
   '<div class="bodyTesto"><div class="article-div-akn"><span class="attachment-just-text"><br>INDICE GENERALE<br>Allegato 1 - <a href="https://www.normattiva.it/">Codice</a><br>Allegato 2 - Norme<br>INDICE SOMMARIO<br>ALLEGATO 1<br>Art. 1 - Primo articolo<br>Art. 2 - Secondo articolo<br>ALLEGATO 2<br>Art. 1 - Altro articolo</span></div></div>';
-const requests: Array<[string, Response]> = [];
-const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+type Answer = Response | Error;
+const requests: Array<
+  [path: string, response: Answer | (() => Answer), body?: Record<string, unknown>]
+> = [];
+const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
   const exchange = requests.shift();
   if (!exchange) throw new Error('Unexpected provision request.');
   expect(String(url)).toBe(
     `https://api.normattiva.it/t/normattiva.api/bff-opendata/v1/api/v1${exchange[0]}`,
   );
-  return exchange[1];
+  if (exchange[2]) expect(JSON.parse(String(init?.body))).toMatchObject(exchange[2]);
+  const answer = typeof exchange[1] === 'function' ? exchange[1]() : exchange[1];
+  if (answer instanceof Error) throw answer;
+  return answer;
 });
 
 beforeAll(() => {
@@ -558,58 +566,156 @@ it.each([
   },
 );
 
-it('links a c.p.a. article to its enacting act, since the resolver cannot open the annex article', async () => {
-  const cpa = { codice_redazionale: '010G0127', data_gu: '2010-07-07' };
-  requests.push(
-    [
-      '/ricerca/avanzata',
-      Response.json({
-        listaAtti: [
-          {
-            codiceRedazionale: cpa.codice_redazionale,
-            dataGU: cpa.data_gu,
-            denominazioneAtto: 'DECRETO LEGISLATIVO',
-            descrizioneAtto: 'DECRETO LEGISLATIVO 2 luglio 2010, n. 104',
-            dataEmanazione: '2010-07-02',
-            titoloAtto: 'Testo',
-          },
-        ],
-        numeroAttiTrovati: 1,
-      }),
-    ],
-    [
-      '/atto/dettaglio-atto-urn',
-      Response.json({
-        data: {
-          atto: {
-            titolo: 'Testo',
-            articoloHtml:
-              '<span class="attachment-just-text">Allegato 1<br>Art. 31<br>Testo integrale.</span>',
-            codiceRedazionale: cpa.codice_redazionale,
-            dataGU: cpa.data_gu,
-            articoloDataInizioVigenza: '20100916',
-            articoloDataFineVigenza: '99999999',
-          },
+const cpa = { codice_redazionale: '010G0127', data_gu: '2010-07-07' };
+
+function discoverCpa() {
+  requests.push([
+    '/ricerca/avanzata',
+    Response.json({
+      listaAtti: [
+        {
+          codiceRedazionale: cpa.codice_redazionale,
+          dataGU: cpa.data_gu,
+          denominazioneAtto: 'DECRETO LEGISLATIVO',
+          descrizioneAtto: 'DECRETO LEGISLATIVO 2 luglio 2010, n. 104',
+          dataEmanazione: '2010-07-02',
+          titoloAtto: 'Testo',
         },
-      }),
-    ],
+      ],
+      numeroAttiTrovati: 1,
+    }),
+  ]);
+}
+
+function cpaArticle(urnSuffix: string, articoloHtml: string): (typeof requests)[number] {
+  return [
+    '/atto/dettaglio-atto-urn',
+    Response.json({
+      data: {
+        atto: {
+          titolo: 'DECRETO LEGISLATIVO 2 luglio 2010, n. 104',
+          articoloHtml,
+          codiceRedazionale: cpa.codice_redazionale,
+          dataGU: cpa.data_gu,
+          articoloDataInizioVigenza: '20111208',
+          articoloDataFineVigenza: '99999999',
+        },
+      },
+    }),
+    { urn: `urn:nir:stato:decreto.legislativo:2010-07-02;104${urnSuffix}` },
+  ];
+}
+
+const absentArticle = (): Response => Response.json({ message: '', code: null }, { status: 404 });
+
+it('reads c.p.a. articles at the second attachment, after the index, and links each one', async () => {
+  discoverCpa();
+  requests.push(
+    cpaArticle(
+      ':2~art31!vig=2024-07-01',
+      '<span class="attachment-just-text">Art. 31<br>(Azione avverso il silenzio)<br>1. Testo integrale.</span>',
+    ),
   );
-  const result = await provision({
-    act: cpa,
-    provisions: [{ article: '31', annex: 1 }],
-    as_of: '2024-07-01',
-  });
+  const result = await provision({ act: 'art. 31 c.p.a.', as_of: '2024-07-01' });
   expect(result.data).toMatchObject({
     results: [
       {
         status: 'found',
-        text_markdown: 'Art. 31\n\nTesto integrale.',
+        address: { article: '31', annex: 2 },
+        text_markdown: expect.stringContaining('Testo integrale.'),
         normattiva_url:
-          'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2010-07-02;104!vig=2024-07-01',
+          'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art31!vig=2024-07-01',
       },
     ],
   });
 });
+
+it('reads the first article of an attachment printed under a lower number than its position', async () => {
+  discoverCpa();
+  requests.push(
+    cpaArticle(':2~art1!vig=2024-07-01', readFixture('normattiva-dlgs104-2010-annex2-art1.html')),
+    cpaArticle(
+      ':3~art1!vig=2024-07-01',
+      '<span class="attachment-just-text">ALLEGATO 2<br>Norme di attuazione<br>Art. 1<br>1. Presso ciascun ufficio.</span>',
+    ),
+  );
+  const result = await provision({
+    act: cpa,
+    provisions: [
+      { article: '1', annex: 2 },
+      { article: '1', annex: 3 },
+    ],
+    as_of: '2024-07-01',
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '1', annex: 2 },
+        label: 'Art. 1',
+        text_markdown: expect.stringContaining(
+          'La giurisdizione amministrativa assicura una tutela piena ed effettiva',
+        ),
+      },
+      {
+        status: 'found',
+        address: { article: '1', annex: 3 },
+        text_markdown: expect.stringContaining('Presso ciascun ufficio.'),
+      },
+    ],
+  });
+});
+
+it('explains attachment numbering when an annex the caller chose lacks the article', async () => {
+  discoverCpa();
+  requests.push(
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+  );
+  const result = await provision({
+    act: cpa,
+    provisions: [{ article: '31', annex: 1 }, { article: '999', annex: 2 }, { article: '999' }],
+    as_of: '2024-07-01',
+  });
+  expect(result.data).toMatchObject({
+    results: Array(3).fill({ status: 'not_found', reason: 'article_absent' }),
+  });
+  const [chosen, codeAnnex, mainText] = guidances(result.data);
+  expect(chosen).toMatch(/order of the act's attachments/);
+  expect(chosen).toContain('retry with annex 2');
+  expect(chosen).toContain('italylaw_get_act');
+  for (const guidance of [codeAnnex, mainText]) {
+    expect(guidance).toBe(
+      'Call italylaw_get_act for the article outline or italylaw_list_versions for validity dates.',
+    );
+  }
+});
+
+it.each([1, 3])(
+  'names the annex after an attachment index published as annex %i',
+  async (annex) => {
+    discoverCpa();
+    requests.push(cpaArticle(`:${annex}~art31!vig=2024-07-01`, attachmentIndex));
+    const result = await provision({
+      act: cpa,
+      provisions: [{ article: '31', annex }],
+      as_of: '2024-07-01',
+    });
+    expect(result.data).toMatchObject({
+      results: [
+        {
+          status: 'unsupported_address',
+          normattiva_url: expect.stringContaining(`;104:${annex}~art31!vig=2024-07-01`),
+        },
+      ],
+    });
+    const [guidance] = guidances(result.data);
+    expect(guidance).toContain('attachment index');
+    expect(guidance).toContain(`annex ${annex + 1}`);
+  },
+);
 
 it('rejects a zero validity date without the article absence placeholder', async () => {
   discover();
@@ -730,6 +836,17 @@ it('recovers current ranges from a fresh export but rejects mismatched historica
 
 const dlgs36 = { codice_redazionale: '23G00044', data_gu: '2023-03-31' };
 const l222 = { codice_redazionale: '26G00236', data_gu: '2026-12-02' };
+const rdl = { codice_redazionale: '038U1578', data_gu: '1938-10-27' };
+const rdlRow = {
+  codiceRedazionale: rdl.codice_redazionale,
+  dataGU: rdl.data_gu,
+  denominazioneAtto: 'REGIO DECRETO-LEGGE',
+  descrizioneAtto: 'REGIO DECRETO-LEGGE 17 ottobre 1938, n. 1578',
+  dataEmanazione: '1938-10-17',
+  numeroProvvedimento: '1578',
+  titoloAtto: 'Testo',
+};
+
 const dpcm = { codice_redazionale: '26G00238', data_gu: '2026-12-03' };
 
 function verbatimJson(body: string, status = 200) {
@@ -968,7 +1085,7 @@ it('reports vacatio legis as not_yet_in_force with valid_from, scheduled: true, 
   });
 });
 
-it('accepts DPC detail type code for PCM_DPC acts and returns URN-less not_yet_in_force guidance', async () => {
+it('accepts DPC detail type code for PCM_DPC acts and offers their dated and original versions', async () => {
   setClockAtLeast('2026-12-06T12:00:00Z');
   const parsedDetail = JSON.parse(capturedDpcmArt1CoordsToday) as {
     data: { atto: Parameters<typeof actFromDetail>[0] };
@@ -1000,9 +1117,7 @@ it('accepts DPC detail type code for PCM_DPC acts and returns URN-less not_yet_i
     ],
   });
   const [guidance] = guidances(result.data);
-  expect(guidance).toContain('official Normattiva act link');
-  expect(guidance).not.toContain('as_of');
-  expect(guidance).not.toContain('original');
+  expect(guidance).toMatch(/as_of set to 2026-12-18 or later, or set original to true/);
 });
 
 it('still rejects known type-code mismatches and unverified unknown type codes without a matching description', async () => {
@@ -1109,30 +1224,45 @@ it('keeps historical vacatio legis placeholders and genuine 404 misses as articl
   });
 });
 
-const dpcmActUrl = 'https://www.normattiva.it/eli/id/2026/12/03/26G00238/CONSOLIDATED';
-const dpcmVacatioSelectors = [
+/**
+ * The captured DPCM restated as a plain decree, a type without a URN token, whose articles are
+ * therefore read by publication coordinates alone.
+ */
+const decree = { codice_redazionale: '26G00238', data_gu: '2026-12-03' };
+
+function decreeDetail(patch: Record<string, unknown> = {}) {
+  return patchDetailAtto(capturedDpcmArt1CoordsToday, {
+    titolo: 'DECRETO 14 ottobre 2026, n. 223',
+    tipoProvvedimentoCodice: 'DCT',
+    tipoProvvedimentoDescrizione: 'DECRETO',
+    ...patch,
+  });
+}
+
+const decreeActUrl = 'https://www.normattiva.it/eli/id/2026/12/03/26G00238/CONSOLIDATED';
+const decreeVacatioSelectors = [
   'art. 1',
   'art. 1, comma 1',
   'art. 1, comma 1, lettera a',
   'art. 999',
 ];
 
-/** The DPCM search row, one captured placeholder per vacatio selector, then the captured 404 miss. */
-function queueDpcmVacatioBatch() {
+/** The decree's search row, one captured placeholder per vacatio selector, then the captured 404 miss. */
+function queueDecreeVacatioBatch() {
   requests.push(
-    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
+    ['/ricerca/avanzata', searchRow(decreeRow)],
+    ['/atto/dettaglio-atto', decreeDetail()],
+    ['/atto/dettaglio-atto', decreeDetail()],
+    ['/atto/dettaglio-atto', decreeDetail()],
     ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt999Coords404, 404)],
   );
 }
 
-function queueDpcmOutline() {
+function queueDecreeOutline() {
   requests.push(
-    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
+    ['/ricerca/avanzata', searchRow(decreeRow)],
+    ['/atto/dettaglio-atto', decreeDetail()],
+    ['/atto/dettaglio-atto', decreeDetail()],
   );
 }
 
@@ -1144,10 +1274,10 @@ it('keeps no-URN vacatio reads on or before the placeholder end as not_yet_in_fo
     valid_from: '2026-12-18',
     scheduled: true,
   };
-  queueDpcmVacatioBatch();
+  queueDecreeVacatioBatch();
   const batch = await provision({
-    act: dpcm,
-    provisions: dpcmVacatioSelectors,
+    act: decree,
+    provisions: decreeVacatioSelectors,
     as_of: '2026-12-17',
   });
   expect(batch.isError).not.toBe(true);
@@ -1161,9 +1291,9 @@ it('keeps no-URN vacatio reads on or before the placeholder end as not_yet_in_fo
     unprocessed: [],
   });
 
-  queueDpcmOutline();
+  queueDecreeOutline();
   const outlined = await provision({
-    act: dpcm,
+    act: decree,
     provisions: ['art. 1', 'art. 1, comma 1'],
     as_of: '2026-12-17',
     outline: true,
@@ -1174,24 +1304,24 @@ it('keeps no-URN vacatio reads on or before the placeholder end as not_yet_in_fo
 it('tells no-URN callers to wait for entry into force rather than request a later date', async () => {
   setClockAtLeast('2026-12-06T12:00:00Z');
   requests.push(
-    ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
-    ['/atto/dettaglio-atto', verbatimJson(capturedDpcmArt1CoordsToday)],
+    ['/ricerca/avanzata', searchRow(decreeRow)],
+    ['/atto/dettaglio-atto', decreeDetail()],
   );
-  const result = await provision({ act: dpcm, provisions: ['art. 1'] });
+  const result = await provision({ act: decree, provisions: ['art. 1'] });
   expect(result.data).toMatchObject({
-    act: { normattiva_url: dpcmActUrl },
+    act: { normattiva_url: decreeActUrl },
     results: [{ status: 'not_found', reason: 'not_yet_in_force', valid_from: '2026-12-18' }],
   });
   const [guidance] = guidances(result.data);
   expect(guidance).toMatch(/Repeat the call without a date on or after 2026-12-18 \(Rome date\)/);
-  expect(guidance).toContain(dpcmActUrl);
+  expect(guidance).toContain(decreeActUrl);
   expect(guidance).not.toMatch(/as_of|original|italylaw_get_act/);
 });
 
 it('tells no-URN callers who ask before publication to read the current text without as_of', async () => {
   setClockAtLeast('2026-12-06T12:00:00Z');
-  requests.push(['/ricerca/avanzata', searchRow(capturedRow26G00238)]);
-  const result = await provision({ act: dpcm, provisions: ['art. 1'], as_of: '2026-12-01' });
+  requests.push(['/ricerca/avanzata', searchRow(decreeRow)]);
+  const result = await provision({ act: decree, provisions: ['art. 1'], as_of: '2026-12-01' });
   expect(result.data).toMatchObject({
     results: [{ status: 'not_found', reason: 'date_before_publication' }],
   });
@@ -1209,11 +1339,11 @@ it.each(['2026-12-18', '2026-12-25'])(
       status: 'unsupported_address',
       guidance: expect.stringContaining('can be read from 2026-12-18 (Rome date)'),
     };
-    queueDpcmVacatioBatch();
-    const batch = await provision({ act: dpcm, provisions: dpcmVacatioSelectors, as_of });
+    queueDecreeVacatioBatch();
+    const batch = await provision({ act: decree, provisions: decreeVacatioSelectors, as_of });
     expect(batch.isError).not.toBe(true);
     expect(batch.data).toMatchObject({
-      act: { normattiva_url: dpcmActUrl },
+      act: { normattiva_url: decreeActUrl },
       date_selection: { kind: 'date', as_of },
       results: [
         { address: { article: '1' }, ...unreadable },
@@ -1225,13 +1355,13 @@ it.each(['2026-12-18', '2026-12-25'])(
     });
     for (const guidance of guidances(batch.data).slice(0, 3)) {
       expect(guidance).toContain('enters into force on 2026-12-18');
-      expect(guidance).toContain(dpcmActUrl);
+      expect(guidance).toContain(decreeActUrl);
       expect(guidance).not.toMatch(/as_of|original|italylaw_get_act/);
     }
 
-    queueDpcmOutline();
+    queueDecreeOutline();
     const outlined = await provision({
-      act: dpcm,
+      act: decree,
       provisions: ['art. 1', 'art. 1, comma 1'],
       as_of,
       outline: true,
@@ -1257,10 +1387,10 @@ it.each([
   async (_case, address, articoloHtml) => {
     setClockAtLeast('2026-12-06T12:00:00Z');
     requests.push(
-      ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
-      ['/atto/dettaglio-atto', patchDetailAtto(capturedDpcmArt1CoordsToday, { articoloHtml })],
+      ['/ricerca/avanzata', searchRow(decreeRow)],
+      ['/atto/dettaglio-atto', decreeDetail({ articoloHtml })],
     );
-    const result = await provision({ act: dpcm, provisions: [address], as_of: '2026-12-25' });
+    const result = await provision({ act: decree, provisions: [address], as_of: '2026-12-25' });
     expect(result.isError).not.toBe(true);
     expect(result.data).toMatchObject({
       results: [
@@ -1274,32 +1404,29 @@ it.each([
   },
 );
 
-it.each<[string, () => Array<[string, Response]>, typeof dpcm, string]>([
+it.each<[string, () => Array<[string, Response]>, typeof decree, string]>([
   [
     'a coordinates placeholder that ended before today',
     () => [
-      ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
-      [
-        '/atto/dettaglio-atto',
-        patchDetailAtto(capturedDpcmArt1CoordsToday, { articoloDataFineVigenza: '20261205' }),
-      ],
+      ['/ricerca/avanzata', searchRow(decreeRow)],
+      ['/atto/dettaglio-atto', decreeDetail({ articoloDataFineVigenza: '20261205' })],
     ],
-    dpcm,
+    decree,
     '2026-12-25',
   ],
   [
     'a coordinates zero start without the placeholder marker',
     () => [
-      ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
+      ['/ricerca/avanzata', searchRow(decreeRow)],
       [
         '/atto/dettaglio-atto',
-        patchDetailAtto(capturedDpcmArt1CoordsToday, {
+        decreeDetail({
           articoloHtml:
             '<h2 class="article-num-akn" id="art_1">Art. 1</h2><span class="art-just-text-akn"> 1. Testo vigente.<br></span>',
         }),
       ],
     ],
-    dpcm,
+    decree,
     '2026-12-25',
   ],
   [
@@ -1336,18 +1463,18 @@ it.each<
 >([
   [
     'the original text of an act without a URN',
-    () => [['/ricerca/avanzata', searchRow(capturedRow26G00238)]],
-    { act: dpcm, provisions: ['art. 1'], original: true },
+    () => [['/ricerca/avanzata', searchRow(decreeRow)]],
+    { act: decree, provisions: ['art. 1'], original: true },
     { guidance: expect.stringContaining('original text cannot be read') },
     false,
   ],
   [
     'a dated version of an act without a URN',
     () => [
-      ['/ricerca/avanzata', searchRow(capturedRow26G00238)],
+      ['/ricerca/avanzata', searchRow(decreeRow)],
       [
         '/atto/dettaglio-atto',
-        patchDetailAtto(capturedDpcmArt1CoordsToday, {
+        decreeDetail({
           articoloHtml:
             '<h2 class="article-num-akn" id="art_1">Art. 1</h2><span class="art-just-text-akn"> 1. Testo vigente.<br></span>',
           articoloDataInizioVigenza: '20261205',
@@ -1355,16 +1482,54 @@ it.each<
         }),
       ],
     ],
-    { act: dpcm, provisions: ['art. 1'], as_of: '2026-12-04' },
+    { act: decree, provisions: ['art. 1'], as_of: '2026-12-04' },
     { guidance: expect.stringContaining('text in force on the requested date cannot be read') },
     false,
   ],
   [
     "today's annex article of an act without a URN",
-    () => [['/ricerca/avanzata', searchRow(capturedRow26G00238)]],
-    { act: dpcm, provisions: [{ article: '1', annex: 1 }] },
-    { guidance: expect.stringContaining('could not return this address for this act') },
+    () => [['/ricerca/avanzata', searchRow(decreeRow)]],
+    { act: decree, provisions: [{ article: '1', annex: 1 }] },
+    { guidance: expect.stringContaining('pass the path that holds the provision as part') },
+    true,
+  ],
+  [
+    "today's annex article of an act no export can be requested for",
+    () => [
+      [
+        '/ricerca/avanzata',
+        searchRow({
+          ...decreeRow,
+          numeroAtto: null,
+          numeroAttoAlfanumerico: null,
+          numeroProvvedimento: null,
+          descrizioneAtto: 'DECRETO 14 ottobre 2026',
+        }),
+      ],
+    ],
+    { act: decree, provisions: [{ article: '1', annex: 1 }] },
+    { guidance: expect.stringContaining('could not return this address') },
     false,
+  ],
+  [
+    'the original text of a regio decreto-legge, whose URN only links',
+    () => [['/ricerca/avanzata', searchRow(rdlRow)]],
+    { act: rdl, provisions: ['art. 17'], original: true },
+    {
+      normattiva_url:
+        'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:regio.decreto.legge:1938-10-17;1578~art17@originale',
+      guidance: expect.stringMatching(
+        /original text cannot be read .* normattiva_url, which keeps the requested version/,
+      ),
+    },
+    false,
+  ],
+  [
+    "today's annex article of a regio decreto-legge",
+    () => [['/ricerca/avanzata', searchRow(rdlRow)]],
+    { act: rdl, provisions: [{ article: '1', annex: 1 }] },
+    { normattiva_url: expect.stringContaining(';1578:1~art1!vig=') },
+    true,
   ],
   [
     'a dated version of a URN act',
@@ -1403,10 +1568,205 @@ it.each<
       results: [{ status: 'unsupported_address', ...expected }],
     });
     const [guidance] = guidances(result.data);
-    expect(guidance).toContain(input.act === dpcm ? dpcmActUrl : 'normattiva_url');
+    expect(guidance).toContain(input.act === decree ? decreeActUrl : 'normattiva_url');
     expect(guidance?.includes('italylaw_get_act')).toBe(offersCurrentOutline);
   },
 );
+
+const dpcm2013 = { codice_redazionale: '14G00008', data_gu: '2014-01-20' };
+const dpcm2013Row = {
+  codiceRedazionale: dpcm2013.codice_redazionale,
+  dataGU: dpcm2013.data_gu,
+  denominazioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
+  descrizioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI 5 dicembre 2013, n. 159',
+  dataEmanazione: '2013-12-05',
+  numeroProvvedimento: '159',
+  titoloAtto: 'Testo',
+};
+
+/** A DPCM article as both routes return it: type code DPC and no publication code. */
+function dpcm2013Detail(articleNumber: string, start?: string, end = '99999999') {
+  return Response.json({
+    data: {
+      atto: {
+        titolo: dpcm2013Row.descrizioneAtto,
+        tipoProvvedimentoDescrizione: dpcm2013Row.denominazioneAtto,
+        tipoProvvedimentoCodice: 'DPC',
+        annoProvvedimento: 2013,
+        meseProvvedimento: 12,
+        giornoProvvedimento: 5,
+        numeroProvvedimento: 159,
+        annoGU: 2014,
+        meseGU: 1,
+        giornoGU: 20,
+        codiceRedazionale: null,
+        articoloHtml: article(articleNumber, comma('1.', `Testo ${articleNumber}.`)),
+        ...(start && { articoloDataInizioVigenza: start, articoloDataFineVigenza: end }),
+      },
+    },
+  });
+}
+
+const dpcm2013Urn = (suffix: string) => ({
+  urn: `urn:nir:stato:decreto.del.presidente.del.consiglio.dei.ministri:2013-12-05;159${suffix}`,
+});
+const connectionReset = () => Object.assign(new Error('socket closed'), { code: 'ECONNRESET' });
+
+it('reads dated and original DPCM articles by URN and searches their publication once per call', async () => {
+  const dated = ['2', '3', '4'];
+  requests.push(['/ricerca/avanzata', searchRow(dpcm2013Row)]);
+  for (const [index, number] of dated.entries()) {
+    requests.push([
+      '/atto/dettaglio-atto-urn',
+      dpcm2013Detail(number, '20140204', '20230101'),
+      dpcm2013Urn(`~art${number}!vig=2020-01-01`),
+    ]);
+    if (index === 0) requests.push(['/ricerca/avanzata', searchRow(dpcm2013Row)]);
+  }
+  const result = await provision({
+    act: 'DPCM 159/2013',
+    provisions: dated,
+    as_of: '2020-01-01',
+  });
+  expect(result.data).toMatchObject({
+    act: dpcm2013Urn(''),
+    results: dated.map((number) => ({
+      status: 'found',
+      text_markdown: expect.stringContaining(`Testo ${number}.`),
+      valid_from: '2014-02-04',
+      valid_to: '2023-01-01',
+      normattiva_url: expect.stringContaining(`;159~art${number}!vig=2020-01-01`),
+    })),
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto-urn', dpcm2013Detail('2'), dpcm2013Urn('~art2@originale')],
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+  );
+  const original = await provision({ act: dpcm2013, provisions: ['2'], original: true });
+  expect(original.data).toMatchObject({ results: [{ status: 'found' }] });
+});
+
+it('reads today by publication coordinates even when the act was cited, with or without validity dates', async () => {
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    [
+      '/atto/dettaglio-atto',
+      dpcm2013Detail('5', '20140204'),
+      { codiceRedazionale: '14G00008', dataGU: '2014-01-20', idArticolo: 5, sottoArticolo: 1 },
+    ],
+    ['/atto/dettaglio-atto', dpcm2013Detail('6'), { idArticolo: 6 }],
+  );
+  const result = await provision({ act: 'DPCM 159/2013', provisions: ['5', '6'] });
+  expect(result.data).toMatchObject({
+    results: [
+      { status: 'found', valid_from: '2014-02-04', valid_to: null },
+      { status: 'found', text_markdown: expect.stringContaining('Testo 6.') },
+    ],
+  });
+  expect((result.data as { results: object[] }).results[1]).not.toHaveProperty('valid_from');
+});
+
+it('answers a refused dated read from the current form only when its validity covers the date', async () => {
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    ['/atto/dettaglio-atto', dpcm2013Detail('7', '20140204'), { idArticolo: 7 }],
+    ['/atto/dettaglio-atto', dpcm2013Detail('8', '20230102'), { idArticolo: 8 }],
+    ['/atto/dettaglio-atto', dpcm2013Detail('9'), { idArticolo: 9 }],
+    ['/atto/dettaglio-atto', new Response('', { status: 403 }), { idArticolo: 10 }],
+  );
+  const result = await provision({
+    act: dpcm2013,
+    provisions: ['7', '8', '9', '10', '11'],
+    as_of: '2020-01-01',
+  });
+  expect(result.isError).not.toBe(true);
+  const refused = {
+    status: 'upstream_refused',
+    retry_after_seconds: expect.any(Number),
+    normattiva_url: expect.stringContaining('!vig=2020-01-01'),
+  };
+  expect(result.data).toMatchObject({
+    results: [
+      { status: 'found', valid_from: '2014-02-04', text_markdown: expect.stringContaining('7.') },
+      refused,
+      refused,
+      refused,
+      refused,
+    ],
+    unprocessed: [],
+  });
+  await vi.advanceTimersByTimeAsync(200_000);
+});
+
+it('ends with the caller when they cancel while a refused read is being recovered', async () => {
+  const caller = new AbortController();
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    [
+      '/atto/dettaglio-atto',
+      () => {
+        caller.abort(new Error('The caller left.'));
+        return connectionReset();
+      },
+    ],
+  );
+  const call = getProvision(
+    { act: dpcm2013, provisions: ['7', '8'], as_of: '2020-01-01' },
+    caller.signal,
+  );
+  await Promise.all([
+    expect(call).rejects.toThrow('The caller left.'),
+    vi.advanceTimersByTimeAsync(25_000),
+  ]);
+  await vi.advanceTimersByTimeAsync(200_000);
+});
+
+it("reads today's articles by URN once the coordinates route resets", async () => {
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 13 }],
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 13 }],
+    ['/atto/dettaglio-atto-urn', dpcm2013Detail('13', '20140204')],
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto-urn', dpcm2013Detail('14', '20140204')],
+  );
+  const result = await provision({ act: 'DPCM 159/2013', provisions: ['13', '14'] });
+  expect(result.data).toMatchObject({
+    results: [
+      { status: 'found', text_markdown: expect.stringContaining('Testo 13.') },
+      { status: 'found', text_markdown: expect.stringContaining('Testo 14.') },
+    ],
+  });
+});
+
+it("keeps the rest of today's batch when the connection resets on both routes", async () => {
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dpcm2013Row)],
+    ['/atto/dettaglio-atto', dpcm2013Detail('12', '20140204'), { idArticolo: 12 }],
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 15 }],
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 15 }],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+  );
+  const result = await provision({ act: 'DPCM 159/2013', provisions: ['12', '15', '16'] });
+  expect(result.isError).not.toBe(true);
+  const refused = { status: 'upstream_refused', retry_after_seconds: expect.any(Number) };
+  expect(result.data).toMatchObject({
+    results: [
+      { status: 'found', text_markdown: expect.stringContaining('Testo 12.') },
+      { address: { article: '15' }, ...refused },
+      { address: { article: '16' }, ...refused },
+    ],
+    unprocessed: [],
+  });
+  await vi.advanceTimersByTimeAsync(200_000);
+});
 
 it.each([
   ['2026-12-06T13:00:00Z', '20261231', '2027-01-01'],
@@ -1482,6 +1842,12 @@ const capturedRow26G00238 = {
   denominazioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
   dataEmanazione: '2026-10-14T00:00:00Z',
   descrizioneAtto: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI 14 ottobre 2026, n. 223',
+};
+
+const decreeRow = {
+  ...capturedRow26G00238,
+  denominazioneAtto: 'DECRETO',
+  descrizioneAtto: 'DECRETO 14 ottobre 2026, n. 223',
 };
 
 const capturedL222Art1CoordsToday =

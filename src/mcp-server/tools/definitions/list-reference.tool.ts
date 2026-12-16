@@ -45,7 +45,12 @@ const codeAlias = z
     type_code: z.string().describe('Normattiva type code of the enacting act.'),
     enacted_on: z.string().describe('Enactment date of the act establishing the code.'),
     number: z.string().optional().describe('Annual number of the enacting act, if any.'),
-    annex: z.int().optional().describe('Annex number if the code is an attachment.'),
+    annex: z
+      .int()
+      .optional()
+      .describe(
+        'Position of the code among the act attachments, to pass as annex. It can differ from the printed number.',
+      ),
   })
   .describe('One code abbreviation and its enacting act locator.');
 let cache: { expires: number; collections: z.infer<typeof collection>[] } | undefined;
@@ -149,7 +154,7 @@ export const listReferenceTool = tool('italylaw_list_reference', {
       ...(wants('identifiers')
         ? {
             identifiers: [
-              'URN example: urn:nir:stato:legge:1990-08-07;241~art3bis!vig=2005-01-01. Insert :2 before ~art for annex 2; @originale selects the original version.',
+              'URN example: urn:nir:stato:legge:1990-08-07;241~art3bis!vig=2005-01-01. Insert :2 before ~art for annex 2, counting annexes in the order Normattiva publishes the attachments; @originale selects the original version.',
               'ELI /eli/id/YYYY/MM/DD/CODICE/CONSOLIDATED combines the GU publication date with the codice redazionale. The same two fields identify a publication even when its URN is ambiguous.',
               'Article (articolo), paragraph (comma) and letter (lettera) selectors preserve Italian numbering. Double parentheses ((…)) mark amended text.',
             ],

@@ -300,7 +300,7 @@ it('lists annexed code aliases and preserves their annex through lookup and a se
   expect(assertWire(await runToolContract(listReferenceTool, { topic: 'codes' }))).toMatchObject({
     codes: expect.arrayContaining([
       expect.objectContaining({ alias: 'c.nav.', annex: 1 }),
-      expect.objectContaining({ alias: 'c.p.a.', annex: 1 }),
+      expect.objectContaining({ alias: 'c.p.a.', annex: 2 }),
       expect.objectContaining({ alias: 'TUB', number: '385' }),
     ]),
   });

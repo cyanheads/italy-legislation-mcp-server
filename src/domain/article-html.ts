@@ -368,8 +368,11 @@ function* htmlFlow(nodes: HtmlNode[]): Generator<HtmlNode> {
   }
 }
 
-/** Recognize a publication's annex index and distinguish its titles from legal article text. */
-export function isAttachmentIndex(tree: LegalNode, annex: number): boolean {
+/**
+ * Recognize a publication's annex index and distinguish its titles from legal article text. The
+ * index takes an attachment position of its own, so its printed entries need not include that number.
+ */
+export function isAttachmentIndex(tree: LegalNode): boolean {
   const firstTitle = tree.children.findIndex((child) => typeof child !== 'string');
   if (firstTitle < 0) return false;
   const lines = tree.children
@@ -386,7 +389,7 @@ export function isAttachmentIndex(tree: LegalNode, annex: number): boolean {
       return match?.[2] ? [[Number(match[1]), match[2]] as const] : [];
     }),
   );
-  if (!entries.has(annex) || entries.size < 2) return false;
+  if (entries.size < 2) return false;
   const annexTitles = new Set(entries.values());
   const indexLine = (line: string, previous?: string) => {
     const text = line.trim();

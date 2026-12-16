@@ -210,7 +210,7 @@ describe('Italian citations', () => {
     ['cod. cons.', '2005-09-06', '206', undefined],
     ['c.nav.', '1942-03-30', '327', 1],
     ['cod. nav.', '1942-03-30', '327', 1],
-    ['c.p.a.', '2010-07-02', '104', 1],
+    ['c.p.a.', '2010-07-02', '104', 2],
   ])(
     'locates %s at the correct edition and article location',
     (alias, enactedOn, number, annex) => {
@@ -235,6 +235,68 @@ describe('Italian citations', () => {
       provision: { article: '1' },
       date_selection: { kind: 'original' },
     });
+  });
+
+  it.each([
+    [
+      'presidente.repubblica:decreto:1986-12-22;917~art10',
+      'decreto.del.presidente.della.repubblica:1986-12-22;917',
+      'PPR',
+      { article: '10' },
+    ],
+    [
+      'presidente.consiglio:decreto:2013-12-05;159~art2-com1',
+      'decreto.del.presidente.del.consiglio.dei.ministri:2013-12-05;159',
+      'PCM_DPC',
+      { article: '2', comma: '1' },
+    ],
+    [
+      'stato:codice.civile:1942-03-16;262~art2135',
+      'regio.decreto:1942-03-16;262',
+      'PRD',
+      { article: '2135', annex: 2 },
+    ],
+    [
+      'stato:codice.penale:1930-10-19;1398~art133ter',
+      'regio.decreto:1930-10-19;1398',
+      'PRD',
+      { article: '133', suffix: 'ter', annex: 1 },
+    ],
+    [
+      'stato:codice.procedura.civile:1940-10-28;1443~art281decies',
+      'regio.decreto:1940-10-28;1443',
+      'PRD',
+      { article: '281', suffix: 'decies', annex: 1 },
+    ],
+    [
+      'presidente.repubblica:codice.procedura.penale:1988-09-22;447~art60',
+      'decreto.del.presidente.della.repubblica:1988-09-22;447',
+      'PPR',
+      { article: '60' },
+    ],
+  ])('reads the URN %s that Normattiva prints in its own links', (token, act, code, provision) => {
+    const parsed = parseCitation(`https://www.normattiva.it/uri-res/N2Ls?urn:nir:${token}`);
+    expect(parsed).toMatchObject({ kind: 'citation', urn: `urn:nir:stato:${act}`, type: { code } });
+    expect(parsed.kind === 'citation' && parsed.provision).toEqual(provision);
+  });
+
+  it('locates a code named by its own URN without an article, as its abbreviation does', () => {
+    expect(parseCitation('urn:nir:stato:codice.civile:1942-03-16;262')).toEqual(
+      parseCitation('c.c.'),
+    );
+  });
+
+  it.each([
+    ['stato:codice.civile:1865-06-25;2358~art1', 'the repealed civil code'],
+    ['stato:codice.civile:1942-03-16;263', 'another number'],
+    ['stato:codice.civile:1942-03-16', 'a code without its act number'],
+    ['stato:codice.antimafia:2011-09-06;159', 'a code outside the aliases'],
+    ['presidente.consiglio:legge:2013-12-05;159', 'a law by the prime minister'],
+    ['ministero.finanze:decreto:1998-01-02;28~art3', 'a ministry'],
+    ['stato:decreto:2013-12-05;159', 'a decree without its issuer'],
+    ['presidente.consiglio:decreto:2013-12-05', 'a DPCM without a number'],
+  ])('rejects the URN %s (%s)', (token) => {
+    expect(parseCitation(`urn:nir:${token}`)).toEqual({ kind: 'unsupported_identifier' });
   });
 
   it('normalizes exact act criteria and keeps printed article identity', () => {
@@ -334,6 +396,10 @@ describe('Italian citations', () => {
       ['long digit run', (n) => `L. ${'1'.repeat(n)} del 1990`],
       ['long letter run on letterToken', (n) => `art. 10, comma 1, lettera ${'a'.repeat(n)}1`],
       [
+        'long issuer run on urnGrammar',
+        (n) => `urn:nir:${'a.'.repeat(n / 2)}:decreto:2013-12-05;159`,
+      ],
+      [
         'long letter run on urnGrammar',
         (n) => `urn:nir:stato:legge:1990-08-07;241~art10-com1-let${'a'.repeat(n)}-bis!`,
       ],
@@ -360,7 +426,9 @@ describe('act reference', () => {
     expect(findActType('PCM_DPC')).toEqual({
       code: 'PCM_DPC',
       label: 'DECRETO DEL PRESIDENTE DEL CONSIGLIO DEI MINISTRI',
+      urn_token: 'decreto.del.presidente.del.consiglio.dei.ministri',
     });
+    expect(findActType('D.M.')).toEqual({ code: 'PDM', label: 'DECRETO MINISTERIALE' });
     expect(findActType('Legge regionale')).toBeUndefined();
   });
 

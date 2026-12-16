@@ -7,6 +7,7 @@ import { parseAkn } from '@/domain/akn.js';
 import { parseArticleHtml } from '@/domain/article-html.js';
 import { markupElement } from '@/domain/legal-markup.js';
 import {
+  type LegalNode,
   outlineCommi,
   outlineLegalText,
   renderLegalText,
@@ -139,6 +140,26 @@ describe('Akoma Ntoso', () => {
     );
   });
 
+  it('trusts an annex number printed in an export only at that position', () => {
+    const attachment = (label: string, text: string): LegalNode => ({
+      kind: 'annex',
+      label,
+      children: [{ kind: 'article', label: 'Art. 1', children: [text] }],
+    });
+    const numbered = [attachment('Allegato 1', 'Codice.'), attachment('Allegato 2', 'Attuazione.')];
+    const index: LegalNode = { kind: 'annex', label: 'Indice generale', children: ['Indice.'] };
+    const read = (children: LegalNode[], annex: number) => {
+      const choice = selectProvision(
+        { kind: 'document', label: '', children },
+        { article: '1', annex },
+      );
+      return choice.status === 'found' ? renderLegalText(choice.node) : choice.status;
+    };
+    expect(read(numbered, 2)).toBe('Art. 1\n\nAttuazione.');
+    // Attachment 2 is Allegato 1 here, so serving Allegato 2 would quote the wrong annex.
+    expect(read([index, ...numbered], 2)).toBe('article_absent');
+  });
+
   it('returns a full outline in source order without omission metadata', () => {
     const { tree } = parseAkn(xml);
     const outline = outlineLegalText(tree);
@@ -232,14 +253,16 @@ describe('Akoma Ntoso', () => {
     expect(originalSource).toEqual({ uri: '/akn/it/act/COSTITUZIONE/stato/0000-00-00/0/!main' });
 
     const urnActTypes = ACT_TYPES.filter((entry) => entry.urn_token);
-    expect(urnActTypes).toHaveLength(8);
+    expect(urnActTypes).toHaveLength(10);
     const positiveRefs = urnActTypes.map((entry, idx) => {
       const aknType = entry.label.replace(/\s+/g, '_');
       const num = entry.code === 'COS' ? '0' : String(idx + 1);
-      return `<passiveRef eId="p${idx}" eventRef="#change" href="/akn/it/act/${aknType}/stato/2020-05-0${idx + 1}/${num}/!main"/>`;
+      return `<passiveRef eId="p${idx}" eventRef="#change" href="/akn/it/act/${aknType}/stato/2020-05-${String(idx + 1).padStart(2, '0')}/${num}/!main"/>`;
     });
     const extraRefs = [
       '<passiveRef eId="space" eventRef="#change" href="/akn/it/act/LEGGE COSTITUZIONALE/stato/2022-02-11/1/!main"/>',
+      '<passiveRef eId="code" eventRef="#change" href="/akn/it/act/codice.civile/stato/1942-03-16/262/!main"/>',
+      '<passiveRef eId="dpcm" eventRef="#change" href="/akn/it/act/decreto/presidente.consiglio/2023-10-30/186/!main"/>',
       '<passiveRef eId="nonstato" eventRef="#change" href="/akn/it/act/LEGGE/regione/2022-02-11/1/!main"/>',
       '<passiveRef eId="zero" eventRef="#change" href="/akn/it/act/LEGGE/stato/2022-02-11/0/!main"/>',
       '<passiveRef eId="nonnum" eventRef="#change" href="/akn/it/act/LEGGE/stato/2022-02-11/1-bis/!main"/>',
@@ -256,7 +279,7 @@ describe('Akoma Ntoso', () => {
     for (const [idx, entry] of urnActTypes.entries()) {
       const aknType = entry.label.replace(/\s+/g, '_');
       const num = entry.code === 'COS' ? '0' : String(idx + 1);
-      const expectedDate = `2020-05-0${idx + 1}`;
+      const expectedDate = `2020-05-${String(idx + 1).padStart(2, '0')}`;
       const match = changeSources.find((item) => item.uri.includes(`/${aknType}/`));
       const expectedUrn =
         entry.code === 'COS'
@@ -266,6 +289,12 @@ describe('Akoma Ntoso', () => {
     }
     expect(changeSources.find((item) => item.uri.includes('/LEGGE COSTITUZIONALE/'))?.urn).toBe(
       'urn:nir:stato:legge.costituzionale:2022-02-11;1',
+    );
+    expect(changeSources.find((item) => item.uri.includes('/codice.civile/'))?.urn).toBe(
+      'urn:nir:stato:regio.decreto:1942-03-16;262',
+    );
+    expect(changeSources.find((item) => item.uri.includes('/presidente.consiglio/'))?.urn).toBe(
+      'urn:nir:stato:decreto.del.presidente.del.consiglio.dei.ministri:2023-10-30;186',
     );
     for (const fragment of [
       '/regione/',
@@ -432,8 +461,8 @@ describe('AKN reference links', () => {
 
   it.each([
     ['normattiva-047U0001.xml', 19, 5, 0],
-    ['normattiva-26G00231.xml', 133, 53, 2],
-    ['normattiva-26G00244.xml', 186, 83, 1],
+    ['normattiva-26G00231.xml', 135, 55, 4],
+    ['normattiva-26G00244.xml', 190, 84, 2],
   ])(
     'renders %s with %i resolver links, %i of them at an article and %i through a code annex, and no AKN path',
     (fixture, links, articles, annexed) => {
@@ -453,16 +482,12 @@ describe('AKN reference links', () => {
     for (const [label, urn] of [
       ['articoli 76', 'urn:nir:stato:costituzione:1947-12-27~art76'],
       ['articolo 240, terzo', 'urn:nir:stato:regio.decreto:1930-10-19;1398:1~art240'],
+      ['articolo 1227 del codice civile', 'urn:nir:stato:regio.decreto:1942-03-16;262:2~art1227'],
       ['decreto legislativo n. 385 del 1993', 'urn:nir:stato:decreto.legislativo:1993;385'],
     ] as const) {
       expect(text).toContain(`[${label}](<${n2ls(urn)}>)`);
     }
-    for (const label of [
-      'articolo 1227 del codice civile',
-      'regolamento (UE) 2017/745',
-      'direttiva (UE) 2024/2853',
-      'a 11-bis',
-    ]) {
+    for (const label of ['regolamento (UE) 2017/745', 'direttiva (UE) 2024/2853', 'a 11-bis']) {
       expect(text).toContain(label);
       expect(text).not.toContain(`[${label}`);
     }

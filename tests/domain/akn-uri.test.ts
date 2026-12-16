@@ -155,11 +155,11 @@ describe('aknReferenceUrl', () => {
     ],
     [
       '/akn/it/act/decretoLegislativo/stato/2010-07-02/104/!main#art_31-com3',
-      'urn:nir:stato:decreto.legislativo:2010-07-02;104',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art31',
     ],
     [
       '/akn/it/act/decretoLegislativo/stato/2010/104/!main#art_31',
-      'urn:nir:stato:decreto.legislativo:2010;104',
+      'urn:nir:stato:decreto.legislativo:2010;104:2~art31',
     ],
     [
       '/akn/it/act/decretoLegislativo/stato/2017-06-16/104/!main#art_5',
@@ -181,7 +181,73 @@ describe('aknReferenceUrl', () => {
       '/akn/it/act/regioDecreto/stato/1942/262/!main#art_12',
       'urn:nir:stato:regio.decreto:1942;262',
     ],
-  ])('places the code annex the resolver opens for %s', (uri, urn) => {
+  ])('places the code annex for %s', (uri, urn) => {
+    expect(aknReferenceUrl(uri)).toBe(n2ls(urn));
+  });
+
+  it.each([
+    [
+      '/akn/it/act/codice.civile/stato/1942-03-16/262/!main#art_1227',
+      'urn:nir:stato:regio.decreto:1942-03-16;262:2~art1227',
+    ],
+    [
+      '/akn/it/act/codice.civile/stato/1942-03-16/262/!main#art_2497bis-com1',
+      'urn:nir:stato:regio.decreto:1942-03-16;262:2~art2497bis',
+    ],
+    [
+      '/akn/it/act/codice.civile/stato/1942/262/!main#art_2043',
+      'urn:nir:stato:regio.decreto:1942;262:2~art2043',
+    ],
+    [
+      '/akn/it/act/codice.civile/stato/1942-03-16/262/!main',
+      'urn:nir:stato:regio.decreto:1942-03-16;262',
+    ],
+    [
+      '/akn/it/act/codice.procedura.civile/stato/1940-10-28/1443/!main#art_281decies',
+      'urn:nir:stato:regio.decreto:1940-10-28;1443:1~art281decies',
+    ],
+    [
+      '/akn/it/act/codice.procedura.penale/presidente.repubblica/1988-09-22/447/!main#art_335bis-com2',
+      'urn:nir:stato:decreto.del.presidente.della.repubblica:1988-09-22;447~art335bis',
+    ],
+    [
+      '/akn/it/act/codiceProceduraPenale/presidente.repubblica/1988-09-22/447/!main#art_660',
+      'urn:nir:stato:decreto.del.presidente.della.repubblica:1988-09-22;447~art660',
+    ],
+    [
+      '/akn/it/act/codice.processo.amministrativo/stato/2010-07-02/104/!main#art_31',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art31',
+    ],
+    [
+      '/akn/it/act/codice.penale/stato/1930-10-19/1398/!main#art_640',
+      'urn:nir:stato:regio.decreto:1930-10-19;1398:1~art640',
+    ],
+  ])('links the code token %s through the act that enacts the code', (uri, urn) => {
+    expect(aknReferenceUrl(uri)).toBe(n2ls(urn));
+  });
+
+  it.each([
+    [
+      '/akn/it/act/decreto/presidente.consiglio/2023-10-30/186/!main',
+      'urn:nir:stato:decreto.del.presidente.del.consiglio.dei.ministri:2023-10-30;186',
+    ],
+    [
+      '/akn/it/act/decreto/presidente.consiglio/2013-12-05/159/!main#art_2-com1',
+      'urn:nir:stato:decreto.del.presidente.del.consiglio.dei.ministri:2013-12-05;159~art2',
+    ],
+    [
+      '/akn/it/act/DECRETO_DEL_PRESIDENTE_DEL_CONSIGLIO_DEI_MINISTRI/stato/2013-12-05/159/!main',
+      'urn:nir:stato:decreto.del.presidente.del.consiglio.dei.ministri:2013-12-05;159',
+    ],
+    [
+      '/akn/it/act/regio.decreto.legge/stato/1938-10-17/1578/!main#art_17',
+      'urn:nir:stato:regio.decreto.legge:1938-10-17;1578~art17',
+    ],
+    [
+      '/akn/it/act/REGIO_DECRETO-LEGGE/stato/1935-09-26/1952/!main',
+      'urn:nir:stato:regio.decreto.legge:1935-09-26;1952',
+    ],
+  ])('links the DPCM or regio decreto-legge %s', (uri, urn) => {
     expect(aknReferenceUrl(uri)).toBe(n2ls(urn));
   });
 
@@ -190,19 +256,25 @@ describe('aknReferenceUrl', () => {
     ['/akn/it/act/regolamento//2022/2065/!main#art_6-par3', 'empty issuer'],
     ['/akn/it/act///2006/32/!main#art_11bis', 'empty type and issuer'],
     ['/akn/it/act/decreto/ministero.finanze/1999-05-31/164/!main#art_8-com1-leta', 'a ministry'],
-    ['/akn/it/act/decreto/presidente.consiglio/2023-10-30/186/!main', 'presidente.consiglio'],
+    ['/akn/it/act/decreto/presidente.consiglio/2023-10-30//!main', 'a DPCM without a number'],
+    ['/akn/it/act/legge/presidente.consiglio/2023-10-30/186/!main', 'a law by that issuer'],
+    ['/akn/it/act/decreto/presidente.repubblica/2023-10-30/186/!main', 'an unverified issuer'],
     ['/akn/it/act/legge/provincia./1998/13/!main', 'a province'],
     [
       '/akn/it/act/decreto.legislativo/capo.provvisorio.stato/1947-01-03/1/!main',
       'capo.provvisorio.stato',
     ],
     ['/akn/it/act/legge/regione/2022-02-11/1/!main', 'a region'],
-    ['/akn/it/act/codice.civile/stato/1942-03-16/262/!main#art_1227', 'type codice.civile'],
+    ['/akn/it/act/codice.civile/stato/1942-03-16/263/!main#art_1227', 'another number'],
+    ['/akn/it/act/codice.civile/stato/1942-03-17/262/!main#art_1227', 'another day'],
+    ['/akn/it/act/codice.civile/stato/1942-03/262/!main#art_1227', 'a year and month'],
+    ['/akn/it/act/codice.civile/stato/1865-06-25/2358/!main#art_1', 'the repealed civil code'],
     [
-      '/akn/it/act/codice.procedura.civile/stato/1940-10-28/1443/!main#art_670',
-      'type codice.procedura.civile',
+      '/akn/it/act/codice.procedura.penale/stato/1930-10-19/1399/!main#art_1',
+      'the repealed code of criminal procedure',
     ],
-    ['/akn/it/act/regio.decreto.legge/stato/1935-09-26/1952/!main', 'type regio.decreto.legge'],
+    ['/akn/it/act/codice/stato/1942-03-16/262/!main#art_1', 'a bare code token'],
+    ['/akn/it/act/codice.antimafia/stato/2011-09-06/159/!main#art_1', 'a code outside the aliases'],
     ['/akn/it/act/direttivaUe/stato/2024/2853/!main', 'type direttivaUe'],
     ['/akn/it/act/regolamento/stato/2022/2065/!main', 'type regolamento'],
     ['/akn/it/act/decreto/stato/2022-01-01/1/!main', 'type decreto'],
@@ -236,6 +308,10 @@ describe('aknReferenceUrl', () => {
     expect(run('/akn/it/act/legge/stato/2000-01-01/1/!main#art_1')).toContain('~art1');
     assertLinearTime(run, [
       ['long separator-heavy type', (n) => `/akn/it/act/${'a.'.repeat(n / 2)}/stato/2000-01-01/1`],
+      [
+        'long separator-heavy issuer',
+        (n) => `/akn/it/act/decreto/${'a.'.repeat(n / 2)}/2000-01-01/1`,
+      ],
       ['long number', (n) => `/akn/it/act/legge/stato/2000-01-01/${'1'.repeat(n)}/!main#art_1`],
       [
         'long article digits, no closer',

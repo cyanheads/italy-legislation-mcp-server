@@ -19,13 +19,14 @@ import {
   SOURCE,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { ACT_TYPES, actCoordinatesKey, isConstitution } from '../../domain/reference.js';
+import { actCoordinatesKey } from '../../domain/reference.js';
 import { cacheCurrentExport, getValidatedExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
 import { reclaimableExportJob } from './export-admission.js';
 import { type ExportArchive, readExportArchive } from './export-archive.js';
+import { exportFilters } from './export-filters.js';
 import { getNormattivaClient } from './normattiva-client.js';
-import type { NormattivaExportFilters, NormattivaExportStatus } from './normattiva-dto.js';
+import type { NormattivaExportStatus } from './normattiva-dto.js';
 
 const jobTtlMs = 86_400_000;
 const maxJobs = 128;
@@ -170,37 +171,6 @@ function busy(act: VerifiedActIdentity, job?: Job, retryAfter?: number): ExportR
   };
 }
 
-function filtersFor(act: VerifiedActIdentity): NormattivaExportFilters {
-  const typeCode =
-    act.type_code ??
-    ACT_TYPES.find((kind) => kind.label.toLowerCase() === act.type.toLowerCase())?.code;
-  const date = act.enacted_on;
-  if (typeCode && isConstitution(typeCode, act)) {
-    return { filtriMap: { codice_tipo_provvedimento: typeCode } };
-  }
-  const number = act.number && /^\d+$/.test(act.number) ? Number(act.number) : undefined;
-  if (!typeCode || !date || !number || !Number.isSafeInteger(number)) {
-    throw validationError(
-      'Normattiva did not supply an act type, enactment date and number that uniquely identify an export.',
-      {
-        reason: 'invalid_selection',
-      },
-    );
-  }
-  const [year, month, day] = date.split('-').map(Number);
-  if (!year || !month || !day)
-    throw validationError('The act has no verified enactment date.', {
-      reason: 'invalid_selection',
-    });
-  return {
-    filtriMap: { codice_tipo_provvedimento: typeCode },
-    annoProvvedimento: year,
-    meseProvvedimento: month,
-    giornoProvvedimento: day,
-    numeroProvvedimento: number,
-  };
-}
-
 function noteStatus(
   job: Job,
   status: Extract<NormattivaExportStatus, { status: 'pending' }>,
@@ -225,7 +195,14 @@ async function advance(
   job.active = true;
   try {
     if (job.state.phase === 'submit') {
-      const submission = await api.submitExport(filtersFor(job.act), signal);
+      const filters = exportFilters(job.act);
+      if (!filters) {
+        throw validationError(
+          'Normattiva did not supply an act type, enactment date and number that uniquely identify an export.',
+          { reason: 'invalid_selection' },
+        );
+      }
+      const submission = await api.submitExport(filters, signal);
       if (submission.status === 'busy') {
         job.state = { phase: 'failed' };
         return busy(job.act, undefined, submission.retryAfterSeconds);

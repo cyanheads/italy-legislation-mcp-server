@@ -41,32 +41,24 @@ describe('provisionUrl', () => {
     [
       'c.p.a. art. 31 today',
       cpa,
-      { article: '31', annex: 1 },
+      { article: '31', annex: 2 },
       today,
-      'urn:nir:stato:decreto.legislativo:2010-07-02;104!vig=2026-12-11',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art31!vig=2026-12-11',
     ],
     [
       'c.p.a. art. 31 original',
       cpa,
-      { article: '31', annex: 1 },
+      { article: '31', annex: 2 },
       original,
-      'urn:nir:stato:decreto.legislativo:2010-07-02;104@originale',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art31@originale',
     ],
     [
       'c.p.a. art. 119-bis',
       cpa,
-      { article: '119', suffix: 'bis' as const, annex: 1 },
+      { article: '119', suffix: 'bis' as const, annex: 2 },
       today,
-      'urn:nir:stato:decreto.legislativo:2010-07-02;104!vig=2026-12-11',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art119bis!vig=2026-12-11',
     ],
-  ])(
-    'links the act for %s, an annex the resolver cannot open',
-    (_case, target, address, date, urn) => {
-      expect(provisionUrl(target, address, date)).toBe(n2ls(urn));
-    },
-  );
-
-  it.each([
     [
       'c.c. art. 2043',
       rd262,
@@ -117,11 +109,11 @@ describe('provisionUrl', () => {
       'urn:nir:stato:decreto.legislativo:2010-07-02;104~art1!vig=2026-12-11',
     ],
     [
-      'D.Lgs. 104/2010 annex 2 (no code alias)',
+      'D.Lgs. 104/2010 annex 3 (no code alias)',
       cpa,
-      { article: '1', annex: 2 },
+      { article: '1', annex: 3 },
       today,
-      'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art1!vig=2026-12-11',
+      'urn:nir:stato:decreto.legislativo:2010-07-02;104:3~art1!vig=2026-12-11',
     ],
     [
       'an annex of an act outside the code aliases',
@@ -130,7 +122,7 @@ describe('provisionUrl', () => {
       original,
       'urn:nir:stato:legge:2000-01-01;1:2~art95@originale',
     ],
-  ])('keeps the article link for %s', (_case, target, address, date, urn) => {
+  ])('links the article for %s', (_case, target, address, date, urn) => {
     expect(provisionUrl(target, address, date)).toBe(n2ls(urn));
   });
 

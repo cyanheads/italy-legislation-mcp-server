@@ -700,7 +700,7 @@ describe('MCP provision contract', () => {
         },
       ],
       [
-        '/atto/dettaglio-atto-urn',
+        '/atto/dettaglio-atto',
         Response.json({
           data: {
             atto: {
@@ -718,9 +718,7 @@ describe('MCP provision contract', () => {
             },
           },
         }),
-        {
-          urn: 'urn:nir:stato:decreto.del.presidente.della.repubblica:1986-12-22;917~art10!vig=2024-07-13',
-        },
+        { codiceRedazionale: '086G0917', dataGU: '1986-12-31', idArticolo: 10 },
       ],
     );
     const result = success(

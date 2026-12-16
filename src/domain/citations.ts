@@ -10,7 +10,15 @@ import {
   provisionAddressSchema,
   romeToday,
 } from './contracts.js';
-import { ACT_TYPES, type ActType, actUrn, CODE_ALIASES, findActType } from './reference.js';
+import {
+  ACT_TYPES,
+  type ActType,
+  actUrn,
+  CODE_ALIASES,
+  findActType,
+  findCodeByToken,
+  isCodeAct,
+} from './reference.js';
 
 interface CitationSelectors {
   annex?: number;
@@ -134,21 +142,44 @@ export function parseProvisionAddress(
 }
 
 const urnGrammar = new RegExp(
-  `^urn:nir:stato:([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+(?:-(?:${suffix}))?))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
+  `^urn:nir:([a-z.]+):([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+(?:-(?:${suffix}))?))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
 );
 
+/** Types Normattiva's own links name by the issuing office and the bare token `decreto`. */
+const decreeTypesByIssuer = new Map([
+  ['presidente.repubblica', 'PPR'],
+  ['presidente.consiglio', 'PCM_DPC'],
+]);
+
+/** Act type of a URN's issuer and type tokens. Every other verified token is issued by `stato`. */
+function urnActType(issuer: string, token: string): ActType | undefined {
+  if (issuer === 'stato') return ACT_TYPES.find((entry) => entry.urn_token === token);
+  return token === 'decreto' ? findActType(decreeTypesByIssuer.get(issuer) ?? '') : undefined;
+}
+
 function parseUrn(value: string): ParsedCitation {
-  const canonical = value
-    .toLowerCase()
-    .replace(
-      /^urn:nir:presidente\.repubblica:decreto:/,
-      'urn:nir:stato:decreto.del.presidente.della.repubblica:',
-    );
-  const match = urnGrammar.exec(canonical);
+  const match = urnGrammar.exec(value.toLowerCase());
   if (!match) return { kind: 'unsupported_identifier' };
-  const [, token, date, number, annexLabel, article, articleSuffix, comma, letter, original, asOf] =
-    match;
-  const type = ACT_TYPES.find((entry) => entry.urn_token === token);
+  const [
+    ,
+    issuer = '',
+    token = '',
+    date,
+    number,
+    annexLabel,
+    article,
+    articleSuffix,
+    comma,
+    letter,
+    original,
+    asOf,
+  ] = match;
+  // Those links also name a code by its own token, with the date and number of its enacting act.
+  const code = findCodeByToken(token);
+  if (code && !(date && number && isCodeAct(code, date, number))) {
+    return { kind: 'unsupported_identifier' };
+  }
+  const type = code ? findActType(code.type_code) : urnActType(issuer, token);
   const year = Number(date?.slice(0, 4));
   if (
     !type ||
@@ -165,7 +196,7 @@ function parseUrn(value: string): ParsedCitation {
   ) {
     return { kind: 'unsupported_identifier' };
   }
-  const annex = annexLabel === undefined ? undefined : Number(annexLabel);
+  const annex = annexLabel === undefined ? code?.annex : Number(annexLabel);
   if (annex !== undefined && (!Number.isSafeInteger(annex) || annex < 1))
     return { kind: 'unsupported_identifier' };
   const parsed = provisionAddressSchema.safeParse({
@@ -175,7 +206,7 @@ function parseUrn(value: string): ParsedCitation {
     comma: commaSelector(comma),
     letter,
   });
-  const urn = `urn:nir:stato:${token}:${date}${number ? `;${number}` : ''}`;
+  const urn = `urn:nir:stato:${type.urn_token}:${date}${number ? `;${number}` : ''}`;
   const dateSelection = original
     ? ({ kind: 'original' } as const)
     : asOf

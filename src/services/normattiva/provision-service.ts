@@ -19,11 +19,12 @@ import {
   type SelectorAbsence,
   selectProvision,
 } from '../../domain/legal-text.js';
-import { actCoordinatesKey } from '../../domain/reference.js';
+import { actCoordinatesKey, articleApiUrn, isCodeAnnex } from '../../domain/reference.js';
 import { readFreshExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
+import { exportFilters } from './export-filters.js';
 import type { ProvisionInput, ProvisionOutput, ProvisionResult } from './provision-contract.js';
-import { provisionUrl, readProvisionArticle } from './provision-detail.js';
+import { createArticleReader, provisionUrl } from './provision-detail.js';
 
 const articleAbsent =
   'Call italylaw_get_act for the article outline or italylaw_list_versions for validity dates.';
@@ -35,8 +36,9 @@ const selectorAbsent: Record<SelectorAbsence, string> = {
   comma_repeated:
     'This article prints the requested comma label more than once, so the label selects no single comma and cannot be a range endpoint. Retry italylaw_get_provision with the same article and version and omit comma and letter to read the whole article, or select a range whose endpoints are each printed once and which spans the repeated label. The outline repeats the label, so retrying with it repeats selector_absent.',
 };
-// Without a URN, the only article route ignores the requested date and has no original version.
-const currentFormOnly = "Normattiva serves this act's articles only in their current form";
+// Without a URN the article service reads by, the only route ignores the date and has no original version.
+const currentFormOnly =
+  "Normattiva's article service returns this act's articles only in their current form";
 const outlineGuidance =
   'Call italylaw_get_provision again with an exact comma label or an inclusive range of listed labels. Add letter for a single comma.';
 const unnumberedOutlineGuidance =
@@ -104,20 +106,20 @@ async function readOne(
   date: DateSelection,
   today: ISODate,
   outline: boolean,
-  exactPublication: boolean,
-  signal: AbortSignal,
+  readArticle: ReturnType<typeof createArticleReader>,
 ): Promise<ProvisionResult> {
+  const readsVersions = articleApiUrn(act) !== undefined;
   if (date.kind === 'date' && date.as_of < act.data_gu) {
     return {
       status: 'not_found',
       address,
       reason: 'date_before_publication',
-      guidance: act.urn
+      guidance: readsVersions
         ? `This act was published on ${act.data_gu}, after the requested as_of date. Repeat italylaw_get_provision with as_of on or after ${act.data_gu}.`
         : `This act was published on ${act.data_gu}, after the requested date. ${currentFormOnly}, so repeat italylaw_get_provision without a date to read its current text.`,
     };
   }
-  const result = await readProvisionArticle(act, address, date, today, exactPublication, signal);
+  const result = await readArticle(address);
   const url = provisionUrl(act, address, date);
   const link = url ? { normattiva_url: url } : {};
   const current = date.kind === 'date' && date.as_of === today;
@@ -183,9 +185,17 @@ async function readOne(
       };
     }
     case 'article_absent':
-      return { status: 'not_found', address, reason: 'article_absent', guidance: articleAbsent };
+      return {
+        status: 'not_found',
+        address,
+        reason: 'article_absent',
+        guidance:
+          address.annex === undefined || isCodeAnnex(act, address.annex)
+            ? articleAbsent
+            : `Annex numbers follow the order of the act's attachments on Normattiva, so after an unnumbered one such as an index, each annex sits above its printed number. If ${address.annex} is the printed number, retry with annex ${address.annex + 1}. Otherwise call italylaw_get_act for the article outline or italylaw_list_versions for validity dates.`,
+      };
     case 'not_yet_in_force': {
-      const retry = act.urn
+      const retry = readsVersions
         ? `Repeat italylaw_get_provision with as_of set to ${result.valid_from} or later, or set original to true.`
         : `${currentFormOnly}, so its text cannot be read through this server before that date, whichever date the request asks for. Repeat the call without a date on or after ${result.valid_from} (Rome date), or open ${actLink}.`;
       return {
@@ -203,14 +213,15 @@ async function readOne(
         address,
         guidance: `This provision enters into force on ${result.valid_from}. ${currentFormOnly}, so the text in force on the requested date can be read from ${result.valid_from} (Rome date). Repeat this call on or after that date, or open ${actLink}.`,
       };
-    case 'attachment_index':
+    case 'attachment_index': {
+      const next = address.annex === undefined ? '' : ` ${address.annex + 1}`;
       return {
         status: 'unsupported_address',
         address,
         ...link,
-        guidance:
-          'Normattiva returned the attachment index for this article. Open the official Normattiva reference for the requested version.',
+        guidance: `This annex is the act's attachment index, which Normattiva counts as an annex of its own. The annexes it lists come after it, usually from annex${next}: retry italylaw_get_provision with that number, or open the official Normattiva reference for the requested version.`,
       };
+    }
     case 'ambiguous':
       return {
         status: 'ambiguous',
@@ -220,19 +231,21 @@ async function readOne(
           'Choose the intended publication and repeat with its codice_redazionale and data_gu.',
       };
     case 'unsupported_address': {
+      const official = url ? 'the official Normattiva reference in normattiva_url' : actLink;
       let guidance: string;
-      if (act.urn) {
-        guidance = current
-          ? "Normattiva's article service could not return this address. Open the official Normattiva reference in normattiva_url, or call italylaw_get_act for the current outline."
-          : "Normattiva's article service could not return this address for the requested version. Open the official Normattiva reference in normattiva_url, which keeps the requested version.";
-      } else if (current) {
-        guidance = `Normattiva's article service could not return this address for this act. Open ${actLink}.`;
+      if (current) {
+        guidance = exportFilters(act)
+          ? `Normattiva's article service could not return this address. Call italylaw_get_act for the current outline and pass the path that holds the provision as part, or open ${official}.`
+          : `Normattiva's article service could not return this address. Open ${official}.`;
+      } else if (readsVersions) {
+        guidance =
+          "Normattiva's article service could not return this address for the requested version. Open the official Normattiva reference in normattiva_url, which keeps the requested version.";
       } else {
         const version =
           date.kind === 'original'
             ? 'its original text'
             : 'the text in force on the requested date';
-        guidance = `${currentFormOnly}, so ${version} cannot be read through this server. Open ${actLink}.`;
+        guidance = `${currentFormOnly}, so ${version} cannot be read through this server. Open ${official}${url ? ', which keeps the requested version' : ''}.`;
       }
       return { status: 'unsupported_address', address, ...link, guidance };
     }
@@ -301,6 +314,7 @@ export async function getProvision(
   if (!originalSelectors || !addresses) {
     throw invalidSelection('Supply provisions or an act citation that includes an article.');
   }
+  const readArticle = createArticleReader(resolved.act, date_selection, today, signal);
   const results: ProvisionResult[] = [];
   for (const address of addresses) {
     caller.throwIfAborted();
@@ -312,8 +326,7 @@ export async function getProvision(
         date_selection,
         today,
         input.outline ?? false,
-        locator.kind === 'coordinates',
-        signal,
+        readArticle,
       );
       signal.throwIfAborted();
       results.push(result);

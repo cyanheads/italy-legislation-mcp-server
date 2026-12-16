@@ -15,7 +15,13 @@ const rawAddress = z
   .strictObject({
     article: z.string().describe('Numeric article label. Preserve any leading zeroes.'),
     suffix: z.string().optional().describe('Italian article suffix, such as bis or ter.'),
-    annex: z.int().positive().optional().describe('Number of the annex containing the article.'),
+    annex: z
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Annex containing the article, counted in the order Normattiva publishes the attachments. An unnumbered attachment such as an index makes it higher than the printed number.',
+      ),
     comma: z
       .string()
       .optional()

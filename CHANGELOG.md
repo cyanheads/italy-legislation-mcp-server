@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.7](changelog/0.2.x/0.2.7.md) — 2026-12-16
+
+Read unarticled annexes, D.Lgs. 36/2023 annexes, R.D.L. and no-URN original text, and decimal or extended-suffix articles; group code annex outlines and scope article lookups; link EU directives and regulations to EUR-Lex; accept Normattiva and GU page URLs; and scan all change dates and parse T- rulings.
+
 ## [0.2.6](changelog/0.2.x/0.2.6.md) — 2026-12-16
 
 Codice del processo amministrativo articles are readable, numbered DPCMs have URNs with dated and original reads, and act text links references to the Codice civile, c.p.c. and c.p.p. at the cited article.

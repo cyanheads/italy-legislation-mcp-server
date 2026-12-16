@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-16 07:41:48
+Generated on: 2026-12-16 20:32:05
 
 ```text
 italy-legislation-mcp-server/
@@ -193,8 +193,29 @@ italy-legislation-mcp-server/
 │   │   ├── normattiva-26G00231.xml
 │   │   ├── normattiva-26G00244.xml
 │   │   ├── normattiva-26G00245.xml
+│   │   ├── normattiva-cc-2545sexdecies-coords.json
+│   │   ├── normattiva-cp-416bis1-coords.json
+│   │   ├── normattiva-cp-518dot1-coords.json
+│   │   ├── normattiva-cp-518undevicies-coords.json
+│   │   ├── normattiva-cp-609nonies-coords.json
+│   │   ├── normattiva-cpc-473bis12-coords.json
 │   │   ├── normattiva-dlgs104-2010-annex2-art1.html
+│   │   ├── normattiva-dlgs104-2010-annex3-art1-coords.json
+│   │   ├── normattiva-dlgs104-2010-annex3-art13-coords.json
+│   │   ├── normattiva-dlgs174-2016-annex2-art1-coords.json
+│   │   ├── normattiva-dlgs206-2005-annex2-art1septies-20261205.html
+│   │   ├── normattiva-dlgs206-2005-art144bis.html
+│   │   ├── normattiva-dlgs259-2003-98viciessemel-coords.json
+│   │   ├── normattiva-dlgs36-2023-annex1-art1.html
+│   │   ├── normattiva-dlgs36-2023-annex2-art1-coords.json
+│   │   ├── normattiva-dlgs36-2023-annex2-art1-orig.json
+│   │   ├── normattiva-dlgs81-2008-annex1-art1.html
+│   │   ├── normattiva-dlgs81-2008-annex1-art2.html
+│   │   ├── normattiva-dm224-2026-art1-orig.json
+│   │   ├── normattiva-dm224-2026-art1-today.json
 │   │   ├── normattiva-l127-1997-art6.html
+│   │   ├── normattiva-l241-1990-art21octies-coords.json
+│   │   ├── normattiva-rdl1578-1933-art17-orig.json
 │   │   └── normattiva-tuir-art10.html
 │   ├── helpers/
 │   │   ├── export-upstream.ts

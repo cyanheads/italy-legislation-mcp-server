@@ -9,32 +9,60 @@ import {
 } from '../../../domain/contracts.js';
 import { trackChanges } from '../../../services/normattiva/track-changes.js';
 
+const ruling = z
+  .strictObject({
+    number: z.string().describe('Decision number without leading zeroes, such as 196.'),
+    year: z.int().describe('Four-digit ruling year derived from the T- code, such as 2026.'),
+    label: z
+      .string()
+      .describe(
+        'Formatted Constitutional Court citation without decision type (sentenza or ordinanza), such as Corte costituzionale, n. 196/2026.',
+      ),
+  })
+  .describe(
+    'Parsed Constitutional Court ruling (sentenza or ordinanza), present only when resolution is constitutional_court.',
+  );
 const modifier = z
   .object({
     codice_redazionale: z
       .string()
-      .describe('Raw Gazzetta act or notice code reported by Normattiva.'),
-    resolution: z
-      .enum(['resolved', 'unresolved', 'notice_code', 'temporarily_unavailable'])
       .describe(
-        'Whether the code identifies a resolved act, has no verified match, identifies a notice, or could not be checked this time.',
+        'Raw Gazzetta act, Constitutional Court ruling, or notice code reported by Normattiva.',
+      ),
+    resolution: z
+      .enum([
+        'resolved',
+        'constitutional_court',
+        'unresolved',
+        'notice_code',
+        'temporarily_unavailable',
+      ])
+      .describe(
+        'Whether the code identifies a resolved act, a Constitutional Court ruling (sentenza or ordinanza), has no verified match, identifies a notice, or could not be checked this time.',
       ),
     act: verifiedActIdentitySchema
       .optional()
       .describe('Publication identity for a resolved modifying act.'),
+    ruling: ruling
+      .optional()
+      .describe(
+        'Parsed Constitutional Court ruling (sentenza or ordinanza), present only when resolution is constitutional_court.',
+      ),
   })
-  .describe('One modifying act or notice code.');
+  .describe('One modifying act, Constitutional Court ruling, or notice code.');
 const change = z
   .object({
     act: verifiedActIdentitySchema,
-    last_modified: isoDateSchema.describe('Consolidated-text change date reported by Normattiva.'),
+    last_modified: isoDateSchema.describe(
+      'Consolidated-text change date reported by Normattiva (without modified_by or all_changes, each act appears only at its latest change in each window read).',
+    ),
     modifiers: z.array(modifier).describe('Modifier codes reported for this act and change date.'),
   })
   .describe('One act and its observed consolidated-text change date.');
 export const trackChangesTool = tool('italylaw_track_changes', {
   title: 'Track changes to Italian acts',
   description:
-    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. Each row gives one act and change date with reported modifiers and Gazzetta notice codes. To find changes reported for one modifier, pass modified_by and start the window at its Gazzetta Ufficiale publication date; filtered calls scan active change dates so later amendments do not hide earlier ones, and wide windows that hit change_window_too_expensive can be split into smaller ranges. Use italylaw_list_versions for the lifecycle of a particular act.',
+    'List observed changes to consolidated Italian state acts within an inclusive Rome-date window, newest first. Omit both dates for today and the six preceding days. By default, unfiltered calls report each act only at its latest change in each window read; set all_changes: true or read single-day windows to retrieve earlier change dates. Each row gives one act and change date with reported modifiers, parsed Constitutional Court T- rulings, and Gazzetta notice codes. To find changes reported for one modifier, pass modified_by and start the window at its Gazzetta Ufficiale publication date; calls with modified_by or all_changes: true scan active change dates so later amendments do not hide earlier ones, and wide windows that hit change_window_too_expensive can be split into smaller ranges. Use italylaw_list_versions for the lifecycle of a particular act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.strictObject({
     from: isoDateSchema
@@ -47,6 +75,12 @@ export const trackChangesTool = tool('italylaw_track_changes', {
       .optional()
       .describe(
         'Act reference for the modifying publication reported by Normattiva. Filtered windows scan each active change date from its Gazzetta Ufficiale publication date onward; split wide windows if change_window_too_expensive occurs.',
+      ),
+    all_changes: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Return every change date of each act, not only its latest one in the window. Costs one upstream request per date with changes (plus one trailing check per calendar year whose earliest change is after its start), at least 2.5 seconds apart, and every page repeats the scan, so raise limit rather than paging. At most about 20 active dates fit the 50-second budget (shared with modifier lookups); beyond that the call fails with change_window_too_expensive and the window must be split.',
       ),
     limit: z
       .int()
@@ -62,7 +96,11 @@ export const trackChangesTool = tool('italylaw_track_changes', {
       .optional()
       .describe('Verified modifying publication used to filter this window, when requested.'),
     changes: z.array(change).describe('Observed act and change-date pairs on this page.'),
-    total: z.int().describe('Number of matching act and change-date pairs before pagination.'),
+    total: z
+      .int()
+      .describe(
+        'Number of matching act and change-date pairs before pagination (without modified_by or all_changes, counts only the latest change per act in each window read).',
+      ),
     limit: z.int().describe('Requested page size.'),
     offset: z.int().describe('Starting offset.'),
     next_offset: z.int().optional().describe('Offset for the next page, if any.'),

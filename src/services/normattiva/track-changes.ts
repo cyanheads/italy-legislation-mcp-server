@@ -52,21 +52,47 @@ function overflowHint(day: string, from: string, start: string, to: string) {
     ? `Skip ${day}: rerun italylaw_track_changes with ${windows.join(', then with ')}. ${lifecycle}`
     : lifecycle;
 }
+type ConstitutionalCourtRuling = {
+  number: string;
+  year: number;
+  label: string;
+};
+const constitutionalCourtCode = /^T-(\d{2})(\d{4})$/i;
+function parseConstitutionalCourtRuling(
+  code: string,
+  rowYear: number,
+): ConstitutionalCourtRuling | undefined {
+  const match = constitutionalCourtCode.exec(code);
+  if (!match) return undefined;
+  const year = 2000 + Number(match[1]);
+  const decisionNumber = Number(match[2]);
+  if (decisionNumber === 0 || year > rowYear) return undefined;
+  const number = String(decisionNumber);
+  return { number, year, label: `Corte costituzionale, n. ${number}/${year}` };
+}
 type Modifier = {
   codice_redazionale: string;
-  resolution: 'notice_code' | 'unresolved' | 'temporarily_unavailable' | 'resolved';
+  resolution:
+    | 'notice_code'
+    | 'constitutional_court'
+    | 'unresolved'
+    | 'temporarily_unavailable'
+    | 'resolved';
   act?: VerifiedActIdentity;
+  ruling?: ConstitutionalCourtRuling;
 };
 const modifiers = new Map<string, { expires: number; result: Modifier }>();
-async function modifier(code: string, signal: AbortSignal): Promise<Modifier> {
-  if (!/^\d{2}G[0-9]+$/i.test(code))
-    return {
-      codice_redazionale: code,
-      resolution: /^\d{2}A/i.test(code) ? 'notice_code' : 'unresolved',
-    };
-  const cached = modifiers.get(code);
-  if (cached && cached.expires > Date.now()) return cached.result;
+async function modifier(code: string, rowYear: number, signal: AbortSignal): Promise<Modifier> {
+  if (!/^\d{2}G[0-9]+$/i.test(code)) {
+    if (/^\d{2}A/i.test(code)) return { codice_redazionale: code, resolution: 'notice_code' };
+    const ruling = parseConstitutionalCourtRuling(code, rowYear);
+    return ruling
+      ? { codice_redazionale: code, resolution: 'constitutional_court', ruling }
+      : { codice_redazionale: code, resolution: 'unresolved' };
+  }
   const exactCode = code.toUpperCase();
+  const cached = modifiers.get(exactCode);
+  if (cached && cached.expires > Date.now()) return { ...cached.result, codice_redazionale: code };
   let offset: number | undefined = 0,
     act: VerifiedActIdentity | undefined;
   while (offset !== undefined && !act) {
@@ -79,14 +105,14 @@ async function modifier(code: string, signal: AbortSignal): Promise<Modifier> {
     offset = page.next_offset;
   }
   const result: Modifier = act
-    ? { codice_redazionale: code, resolution: 'resolved', act }
-    : { codice_redazionale: code, resolution: 'unresolved' };
+    ? { codice_redazionale: exactCode, resolution: 'resolved', act }
+    : { codice_redazionale: exactCode, resolution: 'unresolved' };
   if (modifiers.size >= 2048) {
     const oldest = modifiers.keys().next();
     if (!oldest.done) modifiers.delete(oldest.value);
   }
-  modifiers.set(code, { result, expires: Date.now() + (act ? DAY_MS : 300_000) });
-  return result;
+  modifiers.set(exactCode, { result, expires: Date.now() + (act ? DAY_MS : 300_000) });
+  return { ...result, codice_redazionale: code };
 }
 
 /** Candidate publications for a modifier error, listed for the message with `; ` since labels contain commas. */
@@ -134,8 +160,10 @@ async function resolveModifier(
         },
       );
     }
-    throw notFound('The modifying act could not be verified.', {
+    throw notFound(`The modifying act could not be verified (${resolved.reason}).`, {
       reason: 'modifier_not_found',
+      lookup_reason: resolved.reason,
+      recovery: { hint: resolved.guidance },
     });
   }
   return resolved.act;
@@ -147,6 +175,7 @@ export async function trackChanges(
     from?: string | undefined;
     to?: string | undefined;
     modified_by?: ActRef | undefined;
+    all_changes?: boolean | undefined;
     limit: number;
     offset: number;
   },
@@ -165,6 +194,7 @@ export async function trackChanges(
   const modifyingAct = input.modified_by
     ? await resolveModifier(input.modified_by, caller, deadline, signal)
     : undefined;
+  const scanAll = Boolean(modifyingAct || input.all_changes);
   const effectiveFrom = modifyingAct && from < modifyingAct.data_gu ? modifyingAct.data_gu : from;
   const entries = new Map<
     string,
@@ -218,7 +248,7 @@ export async function trackChanges(
         entries.set(key, entry);
         observeChange(act, last_modified);
       }
-      if (!modifyingAct || !maxDate) return;
+      if (!scanAll || !maxDate) return;
       const bounded = maxDate < cursorEnd ? maxDate : cursorEnd;
       if (bounded <= start) return;
       cursorEnd = dayAfter(bounded, -1);
@@ -253,6 +283,7 @@ export async function trackChanges(
   const changes = [];
   const notices: string[] = [];
   for (const entry of ordered.slice(offset, offset + limit)) {
+    const rowYear = Number(entry.last_modified.slice(0, 4));
     const resolved: Modifier[] = [];
     for (const code of entry.codes) {
       caller.throwIfAborted();
@@ -261,8 +292,7 @@ export async function trackChanges(
         continue;
       }
       try {
-        signal.throwIfAborted();
-        resolved.push(await modifier(code, signal));
+        resolved.push(await modifier(code, rowYear, signal));
       } catch (error) {
         caller.throwIfAborted();
         if (
@@ -299,6 +329,10 @@ export async function trackChanges(
         `No consolidated-text changes were reported for ${modifyingAct.codice_redazionale} in this window. Extend the to date to search later consolidations, or check italylaw_list_versions on an affected act.`,
       );
     }
+  } else if (!scanAll && from < to) {
+    notices.push(
+      'Each act appears only at its latest change in each window read, so earlier changes may be omitted. Pass all_changes: true or query single-day windows to show the rest.',
+    );
   }
   if (changes.some((c) => c.modifiers.some((m) => m.resolution === 'temporarily_unavailable')))
     notices.push('Some modifier lookups were unavailable. The reported codes are preserved.');

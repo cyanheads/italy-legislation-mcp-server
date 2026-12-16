@@ -3,6 +3,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { trackChangesTool } from '@/mcp-server/tools/definitions/track-changes.tool.js';
+import { getNormattivaClient } from '@/services/normattiva/normattiva-client.js';
 
 const feed = '/ricerca/aggiornati';
 const search = '/ricerca/avanzata';
@@ -108,6 +109,32 @@ function splitFeed() {
   );
 }
 
+const incompleteWindowNotice =
+  'Each act appears only at its latest change in each window read, so earlier changes may be omitted. Pass all_changes: true or query single-day windows to show the rest.';
+
+function modifierNotFound(
+  result: Result,
+  lookupReason: 'unrecognized_citation' | 'unknown_act' | 'unsupported_identifier',
+  expectedHint: string,
+  forbiddenHint?: string,
+) {
+  failure(result, JsonRpcErrorCode.NotFound, 'modifier_not_found', expectedHint);
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      message: expect.stringContaining(lookupReason),
+      data: { reason: 'modifier_not_found', lookup_reason: lookupReason },
+    },
+  });
+  expect(text(result)).toContain(lookupReason);
+  const { hint } = (result.structuredContent as { error: { data: { recovery: { hint: string } } } })
+    .error.data.recovery;
+  if (forbiddenHint) {
+    expect(hint).not.toContain(forbiddenHint);
+    expect(text(result)).not.toContain(forbiddenHint);
+  }
+  return hint;
+}
+
 it('keeps original ordering, paging, and modifier enrichment without a filter', async () => {
   exchanges.push([
     feed,
@@ -115,6 +142,7 @@ it('keeps original ordering, paging, and modifier enrichment without a filter', 
   ]);
   const result = success(await call({ ...window, limit: 1 }));
   expect(result).not.toHaveProperty('modified_by');
+  expect(result).not.toHaveProperty('all_changes');
   expect(result).toMatchObject({
     ...window,
     changes: [
@@ -128,7 +156,7 @@ it('keeps original ordering, paging, and modifier enrichment without a filter', 
     limit: 1,
     offset: 0,
     next_offset: 1,
-    notices: [],
+    notices: [incompleteWindowNotice],
   });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -241,12 +269,21 @@ it('refuses ambiguous and unresolved selectors before starting the change feed',
   ]);
   expect(text(ambiguous)).toContain(message);
   expect(feedBodies()).toEqual([]);
-  failure(
+  modifierNotFound(
     await call({ ...window, modified_by: 'not an act' }),
-    JsonRpcErrorCode.NotFound,
-    'modifier_not_found',
-    'italylaw_lookup_citation',
+    'unrecognized_citation',
+    'italylaw_list_reference',
+    'italylaw_search_acts',
   );
+  const unsupportedHint = modifierNotFound(
+    await call({ ...window, modified_by: 'https://example.com/act' }),
+    'unsupported_identifier',
+    'italylaw_list_reference',
+  );
+  expect(unsupportedHint).toContain('URN:NIR');
+  expect(unsupportedHint).toContain('ELI');
+  expect(unsupportedHint).toContain('Normattiva');
+  expect(unsupportedHint).toContain('Gazzetta Ufficiale');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -274,7 +311,7 @@ it('propagates caller cancellation during modifier resolution', async () => {
     return page([modifierRow()]);
   });
   const result = trackChangesTool.handler(
-    { ...window, limit: 1, offset: 0, modified_by },
+    { ...window, all_changes: false, limit: 1, offset: 0, modified_by },
     createMockContext({ signal: controller.signal, errors: trackChangesTool.errors }),
   );
   await Promise.all([expect(result).rejects.toBe(reason), vi.advanceTimersByTimeAsync(20_000)]);
@@ -933,11 +970,587 @@ it('returns modifier_type_mismatch with verified candidates on a cited-type mism
     [search, Response.json(liveSearchL220Empty)],
     [search, Response.json(liveSearchL220Empty)],
   );
-  failure(
+  modifierNotFound(
     await call({ from: '2026-11-30', to: '2026-12-03', modified_by: 'L. 220/2026' }),
-    JsonRpcErrorCode.NotFound,
-    'modifier_not_found',
-    'italylaw_lookup_citation',
+    'unknown_act',
+    'italylaw_search_acts',
+    'italylaw_list_reference',
   );
   expect(feedBodies()).toEqual([]);
+});
+
+const liveRow22G00211Dec09 = {
+  numeroAtto: '10',
+  numeroAttoAlfanumerico: '197',
+  dataGU: '2022-12-29',
+  numeroGU: '303',
+  codiceRedazionale: '22G00211',
+  titoloAtto:
+    "Bilancio di previsione dello Stato  per  l'anno  finanziario  2023  e bilancio pluriennale per il triennio 2023-2025. (22G00211)  ",
+  giornoProvvedimento: '29',
+  meseProvvedimento: '12',
+  meseProvvedimentoIta: null,
+  meseProvvedimentoEng: null,
+  annoProvvedimento: '2022',
+  numeroProvvedimento: '197',
+  denominazioneAtto: 'LEGGE',
+  numeroSupplemento: '43',
+  tipoSupplemento: 'SO',
+  suffissoArticoloSelezionato: 1,
+  subArt1ArticoloSelezionato: 0,
+  hlTitoli: null,
+  hlArticoli: null,
+  annoDataGU: '2022',
+  dataGUStr: '29-12-2022',
+  tipoSupplementoIt: ' - Suppl. Ordinario n. 43',
+  tipoSupplementoEn: ' - Ordinary Suppl. n. 43',
+  dataEmanazione: null,
+  descrizioneAtto: 'LEGGE 29 dicembre 2022, n. 197',
+  dataUltimaModifica: '2026-12-09',
+  ultimiAttiModificanti: '26G00246',
+};
+
+const liveRow22G00211Dec01 = {
+  ...liveRow22G00211Dec09,
+  numeroAtto: '7',
+  dataUltimaModifica: '2026-12-01',
+  ultimiAttiModificanti: '26G00243',
+};
+
+const liveRow16G00010Nov18 = {
+  numeroAtto: '2',
+  numeroAttoAlfanumerico: '7',
+  dataGU: '2016-01-22',
+  numeroGU: '17',
+  codiceRedazionale: '16G00010',
+  titoloAtto:
+    "Disposizioni in materia di abrogazione di  reati  e  introduzione  di illeciti con sanzioni pecuniarie civili,  a  norma  dell'articolo  2, comma 3, della legge 28 aprile 2014, n. 67. (16G00010)  ",
+  giornoProvvedimento: '15',
+  meseProvvedimento: '1',
+  meseProvvedimentoIta: null,
+  meseProvvedimentoEng: null,
+  annoProvvedimento: '2016',
+  numeroProvvedimento: '7',
+  denominazioneAtto: 'DECRETO LEGISLATIVO',
+  numeroSupplemento: '0',
+  tipoSupplemento: 'NO',
+  suffissoArticoloSelezionato: 1,
+  subArt1ArticoloSelezionato: 0,
+  hlTitoli: null,
+  hlArticoli: null,
+  annoDataGU: '2016',
+  dataGUStr: '22-01-2016',
+  tipoSupplementoIt: '',
+  tipoSupplementoEn: '',
+  dataEmanazione: null,
+  descrizioneAtto: 'DECRETO LEGISLATIVO 15 gennaio 2016, n. 7',
+  dataUltimaModifica: '2026-11-18',
+  ultimiAttiModificanti: 'T-260196',
+};
+
+const liveRow030U1398Nov29 = {
+  numeroAtto: '7',
+  numeroAttoAlfanumerico: '1398',
+  dataGU: '1930-10-26',
+  numeroGU: '251',
+  codiceRedazionale: '030U1398',
+  titoloAtto: 'Approvazione del testo definitivo del Codice Penale. (030U1398) ',
+  giornoProvvedimento: '19',
+  meseProvvedimento: '10',
+  meseProvvedimentoIta: null,
+  meseProvvedimentoEng: null,
+  annoProvvedimento: '1930',
+  numeroProvvedimento: '1398',
+  denominazioneAtto: 'REGIO DECRETO',
+  numeroSupplemento: '0',
+  tipoSupplemento: 'NO',
+  suffissoArticoloSelezionato: 1,
+  subArt1ArticoloSelezionato: 0,
+  hlTitoli: null,
+  hlArticoli: null,
+  annoDataGU: '1930',
+  dataGUStr: '26-10-1930',
+  tipoSupplementoIt: '',
+  tipoSupplementoEn: '',
+  dataEmanazione: null,
+  descrizioneAtto: 'REGIO DECRETO 19 ottobre 1930, n. 1398',
+  dataUltimaModifica: '2000-11-29',
+  ultimiAttiModificanti: '00C13230',
+};
+
+const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+function stubDeadline() {
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 50_000 ? deadline.signal : nativeTimeout(ms),
+  );
+  return deadline;
+}
+
+it('documents all_changes cost and latest-change behavior in tool descriptions', () => {
+  expect(trackChangesTool.input.shape.all_changes.description).toBe(
+    'Return every change date of each act, not only its latest one in the window. Costs one upstream request per date with changes (plus one trailing check per calendar year whose earliest change is after its start), at least 2.5 seconds apart, and every page repeats the scan, so raise limit rather than paging. At most about 20 active dates fit the 50-second budget (shared with modifier lookups); beyond that the call fails with change_window_too_expensive and the window must be split.',
+  );
+  expect(trackChangesTool.description).toContain('all_changes: true');
+  expect(trackChangesTool.description).toContain('latest change in each window read');
+  expect(trackChangesTool.description).toContain('Constitutional Court');
+  expect(trackChangesTool.description).toContain('Gazzetta notice codes');
+  expect(trackChangesTool.description).toContain('italylaw_list_versions');
+  expect(trackChangesTool.output.shape.total.description).toContain('latest change per act');
+  expect(trackChangesTool.output.shape.changes.element.shape.last_modified.description).toContain(
+    'latest change in each window read',
+  );
+  expect(trackChangesTool.output.shape).not.toHaveProperty('all_changes');
+});
+
+it('scans backward by active date when all_changes is true, deduplicates, and uncovers earlier rows', async () => {
+  const otherDec01 = row('24G92001', '2026-12-01', '26A90001');
+  exchanges.push(
+    // [2026-12-01, 2026-12-14]: maxDate 2026-12-09 hides 22G00211's 2026-12-01 change
+    [feed, page([liveRow22G00211Dec09, otherDec01])],
+    // [2026-12-01, 2026-12-08]: skips quiet 12-02..12-08, returns 12-01 and terminates (maxDate === start)
+    [feed, page([liveRow22G00211Dec01, { ...otherDec01, ultimiAttiModificanti: '26A90002' }])],
+    [search, page([row('26G00246', '2026-12-09', '', 246)])],
+    [search, page([row('26G00243', '2026-12-01', '', 243)])],
+  );
+  const result = success(
+    await call({ from: '2026-12-01', to: '2026-12-14', all_changes: true, limit: 10 }, 25_000),
+  );
+  expect(result).not.toHaveProperty('all_changes');
+  expect(result).toMatchObject({
+    from: '2026-12-01',
+    to: '2026-12-14',
+    total: 3,
+    notices: [],
+    changes: [
+      {
+        act: { codice_redazionale: '22G00211' },
+        last_modified: '2026-12-09',
+        modifiers: [{ codice_redazionale: '26G00246', resolution: 'resolved' }],
+      },
+      {
+        act: { codice_redazionale: '24G92001' },
+        last_modified: '2026-12-01',
+        modifiers: [
+          { codice_redazionale: '26A90001', resolution: 'notice_code' },
+          { codice_redazionale: '26A90002', resolution: 'notice_code' },
+        ],
+      },
+      {
+        act: { codice_redazionale: '22G00211' },
+        last_modified: '2026-12-01',
+        modifiers: [{ codice_redazionale: '26G00243', resolution: 'resolved' }],
+      },
+    ],
+  });
+  expect(feedBodies()).toEqual([
+    {
+      dataInizioAggiornamento: '2026-11-30T23:00:00.000Z',
+      dataFineAggiornamento: '2026-12-14T22:59:59.999Z',
+    },
+    {
+      dataInizioAggiornamento: '2026-11-30T23:00:00.000Z',
+      dataFineAggiornamento: '2026-12-08T22:59:59.999Z',
+    },
+  ]);
+});
+
+it('handles all_changes with quiet start, calendar-year split, 1502 bisection, and invalid type', async () => {
+  exchanges.push(
+    // 2025 year chunk [2025-12-30, 2025-12-31]: earliest change is 12-31, needs 1 trailing check [12-30, 12-30]
+    [feed, page([row('24G92010', '2025-12-31', '25A90001')])],
+    [feed, page([])],
+    // 2026 year chunk [2026-01-01, 2026-01-02]: 1502 bisects into [01-01, 01-01] and [01-02, 01-02]
+    [feed, Response.json({ code: 1502 }, { status: 422 })],
+    [feed, page([row('24G92010', '2026-01-01', '26A90003')])],
+    [feed, page([row('24G92010', '2026-01-02', '26A90004')])],
+  );
+  const result = success(
+    await call({ from: '2025-12-30', to: '2026-01-02', all_changes: true }, 25_000),
+  );
+  expect(result).toMatchObject({
+    total: 3,
+    notices: [],
+    changes: [
+      { last_modified: '2026-01-02' },
+      { last_modified: '2026-01-01' },
+      { last_modified: '2025-12-31' },
+    ],
+  });
+  expect(feedBodies()).toHaveLength(5);
+
+  failure(
+    await call({ ...window, all_changes: 'maybe' }),
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_arguments',
+    'all_changes',
+  );
+  expect(trackChangesTool.input.safeParse({ ...window, all_changes: 'false' }).success).toBe(false);
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
+it('emits or omits the incomplete-window notice across single-day, default 7-day, past-end, empty, and filtered calls', async () => {
+  // Single-day with all_changes: true and false -> 1 pass each, no notice
+  for (const all_changes of [true, false]) {
+    fetch.mockClear();
+    exchanges.push([feed, page([row('24G92020', '2026-12-01', '26A90010')])]);
+    const single = success(await call({ from: '2026-12-01', to: '2026-12-01', all_changes }));
+    expect(single).toMatchObject({ total: 1, notices: [] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+
+  // Default 7-day window (from/to omitted) with total > 0 -> emits incomplete-window notice
+  fetch.mockClear();
+  const today = romeDay.format(new Date());
+  exchanges.push([feed, page([row('24G92021', today, '27A90001')])]);
+  const defaultWindow = success(await call({}));
+  expect(defaultWindow).toMatchObject({ to: today, total: 1, notices: [incompleteWindowNotice] });
+  expect((defaultWindow as { from: string }).from < today).toBe(true);
+
+  // Past-end page (offset >= total) with all_changes: false -> still emits incomplete-window notice
+  fetch.mockClear();
+  exchanges.push([feed, page([row('24G92022', '2026-12-01', '26A90011')])]);
+  const pastEnd = success(
+    await call({ from: '2026-12-01', to: '2026-12-02', all_changes: false, offset: 5 }),
+  );
+  expect(pastEnd).toMatchObject({
+    changes: [],
+    total: 1,
+    offset: 5,
+    notices: [incompleteWindowNotice],
+  });
+
+  // Multi-day zero-hit window -> only zero-change notice, never incomplete-window notice
+  for (const all_changes of [false, true]) {
+    fetch.mockClear();
+    exchanges.push([feed, page([])]);
+    const empty = success(await call({ from: '2026-12-01', to: '2026-12-05', all_changes }));
+    expect(empty).toMatchObject({
+      changes: [],
+      total: 0,
+      notices: [expect.stringContaining('No consolidated-text changes')],
+    });
+    expect((empty as { notices: string[] }).notices).toHaveLength(1);
+  }
+
+  // all_changes: true with modified_by -> identical feed requests (no extra pass), no notice
+  fetch.mockClear();
+  exchanges.push(
+    [search, Response.json(liveResolveL206)],
+    [feed, page([liveRow19G00165Nov18])],
+    [feed, Response.json(liveAggiornatiNov12)],
+  );
+  const filtered = success(
+    await call(
+      { from: '2026-11-12', to: '2026-11-18', modified_by: 'L. 206/2026', all_changes: true },
+      20_000,
+    ),
+  );
+  expect(filtered).toMatchObject({ total: 1, notices: [] });
+  expect(feedBodies()).toEqual([
+    {
+      dataInizioAggiornamento: '2026-11-11T23:00:00.000Z',
+      dataFineAggiornamento: '2026-11-18T22:59:59.999Z',
+    },
+    {
+      dataInizioAggiornamento: '2026-11-11T23:00:00.000Z',
+      dataFineAggiornamento: '2026-11-17T22:59:59.999Z',
+    },
+  ]);
+});
+
+it('fails with change_window_too_expensive when the deadline expires mid-scan under all_changes', async () => {
+  const deadline = stubDeadline();
+  fetch
+    .mockImplementationOnce(async () => page([liveRow22G00211Dec09]))
+    .mockImplementationOnce(async () => {
+      deadline.abort(new DOMException('Deadline reached.', 'TimeoutError'));
+      return page([liveRow22G00211Dec01]);
+    });
+  failure(
+    await call({ from: '2026-12-01', to: '2026-12-14', all_changes: true }),
+    JsonRpcErrorCode.Timeout,
+    'change_window_too_expensive',
+    'smaller windows',
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('parses valid T-YYNNNN Constitutional Court rulings without searches and leaves invalid/legacy codes unresolved', async () => {
+  exchanges.push([
+    feed,
+    page([
+      {
+        ...liveRow16G00010Nov18,
+        ultimiAttiModificanti:
+          'T-260196 T-260001 t-260196 T-260000 T-26196 T-2601960 T260196 T-990123 00C13230 099C0340 000C1340',
+      },
+      { ...liveRow030U1398Nov29, dataUltimaModifica: '2026-11-18' },
+    ]),
+  ]);
+  const result = success(await call({ from: '2026-11-18', to: '2026-11-18' }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const { changes } = trackChangesTool.output.parse(result);
+  expect(changes[0]?.modifiers).toEqual([
+    {
+      codice_redazionale: 'T-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+    {
+      codice_redazionale: 'T-260001',
+      resolution: 'constitutional_court',
+      ruling: { number: '1', year: 2026, label: 'Corte costituzionale, n. 1/2026' },
+    },
+    {
+      codice_redazionale: 't-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+    { codice_redazionale: 'T-260000', resolution: 'unresolved' },
+    { codice_redazionale: 'T-26196', resolution: 'unresolved' },
+    { codice_redazionale: 'T-2601960', resolution: 'unresolved' },
+    { codice_redazionale: 'T260196', resolution: 'unresolved' },
+    { codice_redazionale: 'T-990123', resolution: 'unresolved' },
+    { codice_redazionale: '00C13230', resolution: 'unresolved' },
+    { codice_redazionale: '099C0340', resolution: 'unresolved' },
+    { codice_redazionale: '000C1340', resolution: 'unresolved' },
+  ]);
+  for (const mod of changes[0]?.modifiers ?? []) {
+    if (mod.resolution !== 'constitutional_court') expect(mod).not.toHaveProperty('ruling');
+  }
+  expect(changes[1]?.modifiers).toEqual([
+    { codice_redazionale: '00C13230', resolution: 'unresolved' },
+  ]);
+
+  // Prior-year ruling on a later change date and 2000/1999 boundary (T-230120 on 2023-06-21, T-000001)
+  exchanges.push([feed, page([row('030U1398', '2023-06-21', 'T-230120 T-000001')])]);
+  const hist = trackChangesTool.output.parse(
+    success(await call({ from: '2023-06-21', to: '2023-06-21' })),
+  );
+  expect(hist.changes[0]?.modifiers).toEqual([
+    {
+      codice_redazionale: 'T-230120',
+      resolution: 'constitutional_court',
+      ruling: { number: '120', year: 2023, label: 'Corte costituzionale, n. 120/2023' },
+    },
+    {
+      codice_redazionale: 'T-000001',
+      resolution: 'constitutional_court',
+      ruling: { number: '1', year: 2000, label: 'Corte costituzionale, n. 1/2000' },
+    },
+  ]);
+  exchanges.push([feed, page([row('030U1398', '1999-12-31', 'T-000001')])]);
+  const pre2000 = trackChangesTool.output.parse(
+    success(await call({ from: '1999-12-31', to: '1999-12-31' })),
+  );
+  expect(pre2000.changes[0]?.modifiers).toEqual([
+    { codice_redazionale: 'T-000001', resolution: 'unresolved' },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('evaluates T- codes per row year without caching across rows or calls', async () => {
+  // Same call spanning 2025-12-31 and 2026-01-07 (2026-01-07 is enriched first due to descending sort)
+  exchanges.push(
+    [feed, page([row('24G92030', '2025-12-31', 'T-260196')])],
+    [feed, page([row('24G92031', '2026-01-07', 'T-260196')])],
+  );
+  const crossYear = trackChangesTool.output.parse(
+    success(await call({ from: '2025-12-31', to: '2026-01-07', all_changes: false })),
+  );
+  expect(crossYear.changes[0]?.modifiers).toEqual([
+    {
+      codice_redazionale: 'T-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+  ]);
+  expect(crossYear.changes[1]?.modifiers).toEqual([
+    { codice_redazionale: 'T-260196', resolution: 'unresolved' },
+  ]);
+  expect(crossYear.changes[1]?.modifiers[0]).not.toHaveProperty('ruling');
+
+  // Reverse order across calls: 2025-12-31 unresolved must not mask 2026-01-07 constitutional_court
+  exchanges.push([feed, page([row('24G92032', '2025-12-31', 'T-260195')])]);
+  const earlier = trackChangesTool.output.parse(
+    success(await call({ from: '2025-12-31', to: '2025-12-31' })),
+  );
+  expect(earlier.changes[0]?.modifiers).toEqual([
+    { codice_redazionale: 'T-260195', resolution: 'unresolved' },
+  ]);
+  exchanges.push([feed, page([row('24G92033', '2026-01-07', 'T-260195')])]);
+  const later = trackChangesTool.output.parse(
+    success(await call({ from: '2026-01-07', to: '2026-01-07' })),
+  );
+  expect(later.changes[0]?.modifiers).toEqual([
+    {
+      codice_redazionale: 'T-260195',
+      resolution: 'constitutional_court',
+      ruling: { number: '195', year: 2026, label: 'Corte costituzionale, n. 195/2026' },
+    },
+  ]);
+});
+
+it('parses T- codes sharing a row with modified_by and rejects T- codes as modified_by', async () => {
+  exchanges.push(
+    [search, Response.json(liveResolveL206)],
+    [feed, page([{ ...liveRow16G00010Nov18, ultimiAttiModificanti: '26G00221 T-260196' }])],
+  );
+  const result = trackChangesTool.output.parse(
+    success(await call({ from: '2026-11-18', to: '2026-11-18', modified_by: 'L. 206/2026' })),
+  );
+  expect(result.changes[0]?.modifiers).toEqual([
+    expect.objectContaining({ codice_redazionale: '26G00221', resolution: 'resolved' }),
+    {
+      codice_redazionale: 'T-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+  ]);
+  expect(result.changes[0]?.modifiers[0]).not.toHaveProperty('ruling');
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  fetch.mockClear();
+  modifierNotFound(
+    await call({ from: '2026-11-18', to: '2026-11-18', modified_by: 'T-260196' }),
+    'unrecognized_citation',
+    'italylaw_list_reference',
+    'italylaw_search_acts',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('classifies non-network and cached G modifiers after deadline expiry, degrades uncached G, and honors caller abort', async () => {
+  // Warm cache for 26G91001
+  exchanges.push(
+    [feed, page([row('24G92040', '2026-11-18', '26G91001')])],
+    [search, page([row('26G91001', '2026-11-18', '', 91001)])],
+  );
+  const warmed = trackChangesTool.output.parse(
+    success(await call({ from: '2026-11-18', to: '2026-11-18' })),
+  );
+  expect(warmed.changes[0]?.modifiers[0]?.resolution).toBe('resolved');
+
+  // Deadline expires immediately after feed read: only non-network + cached G codes -> no unavailability notice
+  fetch.mockClear();
+  const deadlineNoNotice = stubDeadline();
+  const client = getNormattivaClient();
+  const realChanges = client.changes.bind(client);
+  vi.spyOn(client, 'changes').mockImplementationOnce(async (range, sig) => {
+    const data = await realChanges(range, sig);
+    deadlineNoNotice.abort(new DOMException('Deadline reached.', 'TimeoutError'));
+    return data;
+  });
+  exchanges.push([
+    feed,
+    page([row('24G92041', '2026-11-18', 'T-260196 26A91001 00C13230 26g91001')]),
+  ]);
+  const allLocal = trackChangesTool.output.parse(
+    success(await call({ from: '2026-11-18', to: '2026-11-18' })),
+  );
+  expect(allLocal.changes[0]?.modifiers).toEqual([
+    {
+      codice_redazionale: 'T-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+    { codice_redazionale: '26A91001', resolution: 'notice_code' },
+    { codice_redazionale: '00C13230', resolution: 'unresolved' },
+    expect.objectContaining({ codice_redazionale: '26g91001', resolution: 'resolved' }),
+  ]);
+  expect(allLocal.notices).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  // Deadline expires mid-search on uncached 26G91002 -> uncached codes degrade, non-network + cached survive
+  fetch.mockClear();
+  const deadlineWithMiss = stubDeadline();
+  fetch
+    .mockImplementationOnce(async () =>
+      page([
+        row('24G92042', '2026-11-18', '26G91002 T-260196 26A91001 00C13230 26G91001 26G91003'),
+      ]),
+    )
+    .mockImplementationOnce(async () => {
+      deadlineWithMiss.abort(new DOMException('Deadline reached.', 'TimeoutError'));
+      return page([]);
+    });
+  const mixed = trackChangesTool.output.parse(
+    success(await call({ from: '2026-11-18', to: '2026-11-18' })),
+  );
+  expect(mixed.changes[0]?.modifiers).toEqual([
+    { codice_redazionale: '26G91002', resolution: 'temporarily_unavailable' },
+    {
+      codice_redazionale: 'T-260196',
+      resolution: 'constitutional_court',
+      ruling: { number: '196', year: 2026, label: 'Corte costituzionale, n. 196/2026' },
+    },
+    { codice_redazionale: '26A91001', resolution: 'notice_code' },
+    { codice_redazionale: '00C13230', resolution: 'unresolved' },
+    expect.objectContaining({ codice_redazionale: '26G91001', resolution: 'resolved' }),
+    { codice_redazionale: '26G91003', resolution: 'temporarily_unavailable' },
+  ]);
+  expect(mixed.changes[0]?.modifiers[0]).not.toHaveProperty('ruling');
+  expect(mixed.notices).toEqual([
+    'Some modifier lookups were unavailable. The reported codes are preserved.',
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  // Caller abort still rejects during modifier enrichment (even when deadline is also aborted)
+  fetch.mockClear();
+  const deadlineBoth = stubDeadline();
+  const caller = new AbortController();
+  const abortReason = new DOMException('Caller cancelled.', 'AbortError');
+  fetch
+    .mockImplementationOnce(async () => page([row('24G92043', '2026-11-18', '26G91004 T-260196')]))
+    .mockImplementationOnce(async () => {
+      deadlineBoth.abort(new DOMException('Deadline reached.', 'TimeoutError'));
+      caller.abort(abortReason);
+      return page([]);
+    });
+  const cancelled = trackChangesTool.handler(
+    { from: '2026-11-18', to: '2026-11-18', all_changes: false, limit: 25, offset: 0 },
+    createMockContext({ signal: caller.signal, errors: trackChangesTool.errors }),
+  );
+  await Promise.all([
+    expect(cancelled).rejects.toBe(abortReason),
+    vi.advanceTimersByTimeAsync(20_000),
+  ]);
+});
+
+it('keys the G-code modifier cache case-insensitively while preserving verbatim row casing', async () => {
+  // Advance past the 24h modifier cache TTL so 26G00246 is uncached even after earlier tests
+  vi.setSystemTime(Date.now() + 86_401_000);
+  exchanges.push(
+    [
+      feed,
+      page([
+        row('24G92050', '2026-12-09', '26g00246 26g91047'),
+        row('24G92051', '2026-12-09', '26G00246 26G91047'),
+      ]),
+    ],
+    [search, page([row('26G00246', '2026-12-09', '', 246)])],
+    [search, page([])],
+  );
+  const result = trackChangesTool.output.parse(
+    success(await call({ from: '2026-12-09', to: '2026-12-09' })),
+  );
+  expect(result.changes[0]?.modifiers).toEqual([
+    expect.objectContaining({
+      codice_redazionale: '26g00246',
+      resolution: 'resolved',
+      act: expect.objectContaining({ codice_redazionale: '26G00246' }),
+    }),
+    { codice_redazionale: '26g91047', resolution: 'unresolved' },
+  ]);
+  expect(result.changes[1]?.modifiers).toEqual([
+    expect.objectContaining({
+      codice_redazionale: '26G00246',
+      resolution: 'resolved',
+      act: expect.objectContaining({ codice_redazionale: '26G00246' }),
+    }),
+    { codice_redazionale: '26G91047', resolution: 'unresolved' },
+  ]);
+  const searches = fetch.mock.calls.filter(([url]) => String(url).endsWith(search));
+  expect(searches).toHaveLength(2);
 });

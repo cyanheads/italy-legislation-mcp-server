@@ -273,6 +273,54 @@ export function isCodeAnnex(
   );
 }
 
+/**
+ * Explicit fixed offsets from a printed Arabic `Allegato N` number to Normattiva's 1-based attachment
+ * position. Never derived from `CODE_ALIASES` (`c.c.` sits at 2 because `preleggi` precedes it).
+ */
+const printedAnnexOffsets: ReadonlyArray<{
+  enacted_on: ISODate;
+  number: string;
+  offset: number;
+  type_code: string;
+}> = [
+  // D.Lgs. 104/2010 starts with an unnumbered INDICE GENERALE at attachment 1; ALLEGATO 1–4 sit at 2–5.
+  { type_code: 'PLL', number: '104', enacted_on: '2010-07-02', offset: 1 },
+];
+
+/** Recorded fixed offset to add to a printed `allegato N` number for this verified act, if known. */
+export function printedAnnexOffset({
+  type_code,
+  number,
+  enacted_on,
+}: Pick<ActIdentity, 'type_code' | 'number' | 'enacted_on'>): number | undefined {
+  return printedAnnexOffsets.find(
+    (entry) =>
+      entry.type_code === type_code && entry.number === number && entry.enacted_on === enacted_on,
+  )?.offset;
+}
+
+/** Outcome of resolving an annex number against recorded printed-annex offsets. */
+export interface ResolvedAnnex {
+  annex?: number;
+  shifted: boolean;
+}
+
+/** Translate a printed `allegato N` number to Normattiva's attachment position when an offset is recorded. */
+export function resolvePrintedAnnex(
+  act: Pick<ActIdentity, 'type_code' | 'number' | 'enacted_on'>,
+  annex: number | undefined,
+  printed: boolean,
+): ResolvedAnnex {
+  if (annex === undefined) return { shifted: false };
+  if (printed) {
+    const offset = printedAnnexOffset(act);
+    if (offset !== undefined && Number.isSafeInteger(annex + offset)) {
+      return { annex: annex + offset, shifted: true };
+    }
+  }
+  return { annex, shifted: false };
+}
+
 /** Act number printed in an official label such as "LEGGE 7 agosto 1990, n. 241". */
 export function labelNumber(label: string): string | undefined {
   return /,\s*n\.\s*(\d+)/i.exec(label)?.[1];
@@ -299,7 +347,7 @@ export function actUrn(
  */
 const linkOnlyTypes = new Set(['PRL']);
 
-/** The act-level URN the article API reads by, its only route to a past, future or original version. */
+/** The act-level URN the article API reads by, used for historical `as_of` dates and URN-first original reads (coordinates also read original text via `tipoDettaglio: 'originario'`). */
 export function articleApiUrn({
   type_code,
   urn,

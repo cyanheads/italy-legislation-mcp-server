@@ -7,6 +7,7 @@ import { getActTool } from '@/mcp-server/tools/definitions/get-act.tool.js';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
+import { resolveAct } from '@/services/normattiva/discovery-service.js';
 
 beforeAll(() => {
   vi.useFakeTimers();
@@ -440,4 +441,293 @@ it('starts an unnumbered Constitution export with the provider’s type-only fil
     act: { codice_redazionale: '047U0001' },
   });
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('shifts recorded printed allegato offsets and emits deduplicated notices otherwise (#61)', async () => {
+  const dlgs104 = {
+    codiceRedazionale: '010G0127',
+    dataGU: '2010-07-07',
+    dataEmanazione: '2010-07-02',
+    denominazioneAtto: 'DECRETO LEGISLATIVO',
+    descrizioneAtto: 'DECRETO LEGISLATIVO 2 luglio 2010, n. 104',
+  };
+  const dlgs174 = {
+    codiceRedazionale: '16G00187',
+    dataGU: '2016-09-07',
+    dataEmanazione: '2016-08-26',
+    denominazioneAtto: 'DECRETO LEGISLATIVO',
+    descrizioneAtto: 'DECRETO LEGISLATIVO 26 agosto 2016, n. 174',
+  };
+  const cc = {
+    codiceRedazionale: '042U0262',
+    dataGU: '1942-04-04',
+    dataEmanazione: '1942-03-16',
+    denominazioneAtto: 'REGIO DECRETO',
+    descrizioneAtto: 'REGIO DECRETO 16 marzo 1942, n. 262',
+  };
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const parsed = new URL(String(url));
+    if (!parsed.pathname.endsWith('/ricerca/avanzata')) {
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+    const body = JSON.parse(String(init?.body));
+    if (body.annoProvvedimento === 2010 && body.numeroProvvedimento === 104) return page([dlgs104]);
+    if (body.annoProvvedimento === 2016 && body.numeroProvvedimento === 174) return page([dlgs174]);
+    if (body.annoProvvedimento === 1942 && body.numeroProvvedimento === 262) return page([cc]);
+    return page([]);
+  });
+  vi.stubGlobal('fetch', fetch);
+
+  const cpa = assertWire(
+    await advance(
+      runToolContract(lookupCitationTool, {
+        citations: [
+          'art. 13, allegato 1, D.Lgs. 2 luglio 2010, n. 104',
+          'art. 13, allegato 2, D.Lgs. 2 luglio 2010, n. 104',
+          'art. 1, allegato 3, D.Lgs. 2 luglio 2010, n. 104',
+          'art. 1, all. 4, D.Lgs. 2 luglio 2010, n. 104',
+          'art. 13, allegato 2 c.p.a.',
+          'art. 13 c.p.a.',
+          'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art13',
+          'allegato 2, D.Lgs. 2 luglio 2010, n. 104',
+        ],
+      }),
+    ),
+  ) as { results: Array<Record<string, unknown>>; notices: string[] };
+  expect(cpa.results.map((r) => r.provision)).toEqual([
+    { article: '13', annex: 2 },
+    { article: '13', annex: 3 },
+    { article: '1', annex: 4 },
+    { article: '1', annex: 5 },
+    { article: '13', annex: 3 },
+    { article: '13', annex: 2 },
+    { article: '13', annex: 2 },
+    undefined,
+  ]);
+  for (const row of cpa.results) {
+    if (row.provision && typeof row.provision === 'object') {
+      expect(row.provision).not.toHaveProperty('printedAnnex');
+    }
+  }
+  expect(cpa.notices).toEqual([]);
+  expect(fetch).toHaveBeenCalledOnce();
+
+  const direct = await advance(
+    resolveAct('art. 13, allegato 2, D.Lgs. 104/2010', new AbortController().signal),
+  );
+  expect(direct).toMatchObject({ status: 'found', provision: { article: '13', annex: 3 } });
+
+  const unknown = assertWire(
+    await advance(
+      runToolContract(lookupCitationTool, {
+        citations: [
+          'art. 1, allegato 2, D.Lgs. 174/2016',
+          'art. 5, all. 2, D.Lgs. 174/2016',
+          'art. 1, allegato 3, D.Lgs. 174/2016',
+          'art. 1, allegato 2, R.D. 262/1942',
+          'art. 1, allegato 2, L. 99999/2023',
+        ],
+      }),
+    ),
+  ) as { results: Array<Record<string, unknown>>; notices: string[] };
+  expect(unknown.results.slice(0, 4).map((r) => r.provision)).toEqual([
+    { article: '1', annex: 2 },
+    { article: '5', annex: 2 },
+    { article: '1', annex: 3 },
+    { article: '1', annex: 2 },
+  ]);
+  expect(unknown.results[4]).toMatchObject({ status: 'not_found', reason: 'unknown_act' });
+  expect(unknown.notices).toHaveLength(3);
+  expect(unknown.notices[0]).toContain('allegato 2');
+  expect(unknown.notices[1]).toContain('allegato 3');
+  expect(unknown.notices[2]).toContain('allegato 2');
+});
+
+it('returns distinct per-reason guidance on lookup misses (#74)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async () => page([])),
+  );
+  const result = assertWire(
+    await advance(
+      runToolContract(lookupCitationTool, {
+        citations: ['D.Lgs. 99999/2023', 'foo bar', 'https://example.com/act'],
+      }),
+    ),
+  ) as { results: Array<{ reason: string; guidance: string }> };
+  const [unknownAct, unrecognized, unsupported] = result.results;
+  expect(unknownAct?.reason).toBe('unknown_act');
+  expect(unknownAct?.guidance).toContain('italylaw_search_acts');
+  expect(unknownAct?.guidance).not.toContain('italylaw_list_reference');
+
+  expect(unrecognized?.reason).toBe('unrecognized_citation');
+  expect(unrecognized?.guidance).toContain('italylaw_list_reference');
+  expect(unrecognized?.guidance).not.toContain('italylaw_search_acts');
+
+  expect(unsupported?.reason).toBe('unsupported_identifier');
+  expect(unsupported?.guidance).toContain('URN:NIR');
+  expect(unsupported?.guidance).toContain('ELI');
+  expect(unsupported?.guidance).toContain('Normattiva');
+  expect(unsupported?.guidance).toContain('Gazzetta Ufficiale');
+  expect(unsupported?.guidance).toContain('italylaw_list_reference');
+});
+
+it('scopes the Codice penale annex 1 notice to dated and original detail reads (#63)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async () =>
+      page([
+        {
+          codiceRedazionale: '030U1398',
+          dataGU: '1930-10-26',
+          dataEmanazione: '1930-10-19',
+          denominazioneAtto: 'REGIO DECRETO',
+          descrizioneAtto: 'REGIO DECRETO 19 ottobre 1930, n. 1398',
+        },
+      ]),
+    ),
+  );
+  const result = assertWire(
+    await advance(runToolContract(lookupCitationTool, { citations: ['art. 575 c.p.'] })),
+  ) as { notices: string[] };
+  expect(result.notices).toHaveLength(1);
+  expect(result.notices[0]).toContain('dated and original');
+});
+
+it('serializes lookupCitationTool output and getProvisionTool input JSON Schemas cleanly', () => {
+  const input = z.toJSONSchema(getProvisionTool.input, { io: 'input', unrepresentable: 'any' });
+  const output = z.toJSONSchema(lookupCitationTool.output, { unrepresentable: 'any' });
+  const actUnion = z
+    .object({ anyOf: z.tuple([z.unknown(), z.object({ description: z.string() })]) })
+    .parse(input.properties?.act);
+  expect(actUnion.anyOf[1].description).toContain('Gazzetta Ufficiale');
+
+  const rawAddress = z
+    .object({
+      items: z.object({
+        anyOf: z.tuple([
+          z.object({ type: z.literal('string') }),
+          z.object({
+            additionalProperties: z.literal(false),
+            properties: z.object({
+              article: z.object({ type: z.literal('string') }),
+              suffix: z.object({ type: z.literal('string') }),
+              comma: z.object({ type: z.literal('string') }),
+              letter: z.object({ type: z.literal('string') }),
+            }),
+          }),
+        ]),
+      }),
+    })
+    .parse(input.properties?.provisions);
+  expect(rawAddress.items.anyOf[1].properties.suffix).not.toHaveProperty('pattern');
+
+  const resultsItems = z
+    .object({
+      items: z.object({
+        oneOf: z.tuple([
+          z.object({
+            properties: z.object({
+              provision: z.object({
+                additionalProperties: z.literal(false),
+                properties: z.object({
+                  article: z.object({ pattern: z.string() }),
+                  suffix: z.object({ type: z.literal('string'), pattern: z.string() }),
+                }),
+              }),
+            }),
+          }),
+          z.unknown(),
+          z.object({
+            properties: z.object({
+              reason: z.object({ enum: z.array(z.string()) }),
+            }),
+          }),
+        ]),
+      }),
+    })
+    .parse(output.properties?.results);
+  const suffixRe = new RegExp(
+    resultsItems.items.oneOf[0].properties.provision.properties.suffix.pattern,
+  );
+  for (const ok of ['bis', 'bis.1', 'nonies', 'undevicies', 'viciessemel', 'tricies.2']) {
+    expect(suffixRe.test(ok), ok).toBe(true);
+  }
+  for (const bad of ['bis.0', 'bis.1.2', 'vicies-semel', 'foo']) {
+    expect(suffixRe.test(bad), bad).toBe(false);
+  }
+  expect(resultsItems.items.oneOf[2].properties.reason.enum).toEqual([
+    'unrecognized_citation',
+    'unknown_act',
+    'cited_type_mismatch',
+    'unsupported_identifier',
+  ]);
+});
+
+it('resolves decimal/extended suffixes and official Normattiva/Gazzetta URLs on both surfaces (#65, #72)', async () => {
+  const cp = {
+    codiceRedazionale: '030U1398',
+    dataGU: '1930-10-26',
+    dataEmanazione: '1930-10-19',
+    denominazioneAtto: 'REGIO DECRETO',
+    descrizioneAtto: 'REGIO DECRETO 19 ottobre 1930, n. 1398',
+  };
+  const l241 = {
+    codiceRedazionale: '090G0294',
+    dataGU: '1990-08-18',
+    dataEmanazione: '1990-08-07',
+    denominazioneAtto: 'LEGGE',
+    descrizioneAtto: 'LEGGE 7 agosto 1990, n. 241',
+  };
+  const guAct = {
+    codiceRedazionale: '22G00211',
+    dataGU: '2022-12-29',
+    dataEmanazione: '2022-12-29',
+    denominazioneAtto: 'LEGGE',
+    descrizioneAtto: 'LEGGE 29 dicembre 2022, n. 197',
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const parsed = new URL(String(url));
+      if (!parsed.pathname.endsWith('/ricerca/avanzata')) {
+        throw new Error(`Unexpected URL: ${url}`);
+      }
+      const body = JSON.parse(String(init?.body));
+      if (body.annoProvvedimento === 1930 && body.numeroProvvedimento === 1398) return page([cp]);
+      if (body.testoRicerca === '090G0294' || body.numeroProvvedimento === 241) return page([l241]);
+      if (body.testoRicerca === '22G00211') return page([guAct]);
+      return page([]);
+    }),
+  );
+
+  const result = assertWire(
+    await advance(
+      runToolContract(lookupCitationTool, {
+        citations: [
+          'art. 416-bis.1 c.p.',
+          'art. 518.1 c.p.',
+          'art. 518-undevicies c.p.',
+          'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1990-08-07;241!vig=',
+          'https://www.normattiva.it/atto/caricaDettaglioAtto?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090G0294&dataVigenza=16/12/2026',
+          'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/sg',
+        ],
+      }),
+    ),
+  );
+  expect(result).toMatchObject({
+    results: [
+      { status: 'found', provision: { article: '416', suffix: 'bis.1', annex: 1 } },
+      { status: 'found', provision: { article: '518.1', annex: 1 } },
+      { status: 'found', provision: { article: '518', suffix: 'undevicies', annex: 1 } },
+      { status: 'found', act_ref: { codice_redazionale: '090G0294', data_gu: '1990-08-18' } },
+      {
+        status: 'found',
+        act_ref: { codice_redazionale: '090G0294', data_gu: '1990-08-18' },
+        date_selection: { kind: 'date', as_of: '2026-12-16' },
+      },
+      { status: 'found', act_ref: { codice_redazionale: '22G00211', data_gu: '2022-12-29' } },
+    ],
+    unprocessed: [],
+  });
 });

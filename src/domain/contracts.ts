@@ -27,11 +27,15 @@ export const actCoordinatesSchema = z
   .describe('Exact Gazzetta Ufficiale publication coordinates.');
 export type ActCoordinates = z.infer<typeof actCoordinatesSchema>;
 
-/** An exact publication identity, Italian citation, URN:NIR, ELI, or Normattiva URL. */
+/** An exact publication identity, Italian citation, URN:NIR, ELI, Normattiva or Gazzetta Ufficiale URL. */
 export const actRefSchema = z
   .union([
     actCoordinatesSchema,
-    z.string().trim().min(1).describe('Italian citation, URN:NIR, ELI, or Normattiva URL.'),
+    z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Italian citation, URN:NIR, ELI, Normattiva or Gazzetta Ufficiale URL.'),
   ])
   .describe('Gazzetta publication coordinates or an identifier for the act.');
 export type ActRef = z.infer<typeof actRefSchema>;
@@ -88,7 +92,7 @@ export const verifiedActIdentitySchema = actIdentitySchema
   .describe('Italian act with exact Gazzetta Ufficiale publication coordinates.');
 export type VerifiedActIdentity = z.infer<typeof verifiedActIdentitySchema>;
 
-/** Named additions used in Italian article and comma numbering. */
+/** Named additions used in Italian article and comma numbering (ordinals 2–30, including variants). */
 export const legalSuffixSchema = z.enum([
   'bis',
   'ter',
@@ -98,36 +102,190 @@ export const legalSuffixSchema = z.enum([
   'septies',
   'octies',
   'novies',
+  'nonies',
   'decies',
   'undecies',
   'duodecies',
   'terdecies',
   'quaterdecies',
   'quinquiesdecies',
+  'quindecies',
   'sexiesdecies',
+  'sexdecies',
   'septiesdecies',
   'octiesdecies',
+  'duodevicies',
   'noviesdecies',
+  'undevicies',
   'vicies',
+  'viciessemel',
+  'viciesbis',
+  'viciester',
+  'viciesquater',
+  'viciesquinquies',
+  'viciessexies',
+  'viciessepties',
+  'duodetricies',
+  'undetricies',
+  'tricies',
 ]);
+export type LegalSuffix = z.infer<typeof legalSuffixSchema>;
 
-const commaLabel = /^(?:\d+)(?:-[a-z]+)?$/i;
+const legalSuffixOrdinalRecord = {
+  bis: 2,
+  ter: 3,
+  quater: 4,
+  quinquies: 5,
+  sexies: 6,
+  septies: 7,
+  octies: 8,
+  novies: 9,
+  nonies: 9,
+  decies: 10,
+  undecies: 11,
+  duodecies: 12,
+  terdecies: 13,
+  quaterdecies: 14,
+  quinquiesdecies: 15,
+  quindecies: 15,
+  sexiesdecies: 16,
+  sexdecies: 16,
+  septiesdecies: 17,
+  octiesdecies: 18,
+  duodevicies: 18,
+  noviesdecies: 19,
+  undevicies: 19,
+  vicies: 20,
+  viciessemel: 21,
+  viciesbis: 22,
+  viciester: 23,
+  viciesquater: 24,
+  viciesquinquies: 25,
+  viciessexies: 26,
+  viciessepties: 27,
+  duodetricies: 28,
+  undetricies: 29,
+  tricies: 30,
+} as const satisfies Record<LegalSuffix, number>;
 
-/** Labels refer to source numbering, including leading zeroes and suffixed commas. */
+/** Explicit ordinal (2–30) for each canonical or variant Latin suffix spelling. */
+export const LEGAL_SUFFIX_ORDINAL: ReadonlyMap<string, number> = new Map(
+  Object.entries(legalSuffixOrdinalRecord),
+);
+
+const legalSuffixParts = {
+  bis: ['bis'],
+  ter: ['ter'],
+  quater: ['quater'],
+  quinquies: ['quinquies'],
+  sexies: ['sexies'],
+  septies: ['septies'],
+  octies: ['octies'],
+  novies: ['novies'],
+  nonies: ['nonies'],
+  decies: ['decies'],
+  undecies: ['un', 'decies'],
+  duodecies: ['duo', 'decies'],
+  terdecies: ['ter', 'decies'],
+  quaterdecies: ['quater', 'decies'],
+  quinquiesdecies: ['quinquies', 'decies'],
+  quindecies: ['quin', 'decies'],
+  sexiesdecies: ['sexies', 'decies'],
+  sexdecies: ['sex', 'decies'],
+  septiesdecies: ['septies', 'decies'],
+  octiesdecies: ['octies', 'decies'],
+  duodevicies: ['duode', 'vicies'],
+  noviesdecies: ['novies', 'decies'],
+  undevicies: ['unde', 'vicies'],
+  vicies: ['vicies'],
+  viciessemel: ['vicies', 'semel'],
+  viciesbis: ['vicies', 'bis'],
+  viciester: ['vicies', 'ter'],
+  viciesquater: ['vicies', 'quater'],
+  viciesquinquies: ['vicies', 'quinquies'],
+  viciessexies: ['vicies', 'sexies'],
+  viciessepties: ['vicies', 'septies'],
+  duodetricies: ['duode', 'tricies'],
+  undetricies: ['unde', 'tricies'],
+  tricies: ['tricies'],
+} as const satisfies Record<LegalSuffix, readonly string[]>;
+
+const suffixesLongestFirst = legalSuffixSchema.options.toSorted((a, b) => b.length - a.length);
+
+/** Build a longest-first regex alternation matching every Latin suffix, with an optional compound separator. */
+export function legalSuffixPattern(separator = '[- ]?'): string {
+  return suffixesLongestFirst.map((name) => legalSuffixParts[name].join(separator)).join('|');
+}
+
+/** Parsed article label split into its base digits (keeping leading zeroes) and optional positive decimal. */
+export interface ParsedArticleNumber {
+  base: string;
+  decimal?: number;
+}
+
+/** Parsed Italian article suffix preserving the caller's spelling (normalized to lowercase without separators). */
+export interface ParsedArticleSuffix {
+  base: string;
+  decimal?: number;
+  ordinal: number;
+  suffix: string;
+}
+
+const articleNumberPattern = /^(\d+)(?:\.([1-9]\d*))?$/;
+const suffixHeadPattern = new RegExp(`^(?:${legalSuffixPattern('[- ]?')})$`);
+const positiveDecimalPattern = /^[1-9]\d*$/;
+const canonicalArticleSuffix = new RegExp(`^(?:${legalSuffixPattern('')})(?:\\.[1-9]\\d*)?$`);
+
+/** Parse a numeric article label, keeping leading zeroes in `base` and rejecting `.0`, `.01`, and multi-dot forms. */
+export function parseArticleNumber(raw: string): ParsedArticleNumber | undefined {
+  const match = articleNumberPattern.exec(raw);
+  if (!match?.[1]) return undefined;
+  const rawDecimal = match[2];
+  return rawDecimal === undefined
+    ? { base: match[1] }
+    : { base: match[1], decimal: Number(rawDecimal) };
+}
+
+/**
+ * Parse and normalize an Italian article suffix (with optional positive `.[1-9]\d*` decimal).
+ * Preserves the caller's spelling (`nonies`, `undevicies`, etc.) rather than rewriting synonyms.
+ */
+export function parseArticleSuffix(raw: string): ParsedArticleSuffix | undefined {
+  const trimmed = raw.trim().toLowerCase();
+  const dot = trimmed.indexOf('.');
+  const rawHead = dot < 0 ? trimmed : trimmed.slice(0, dot);
+  const rawDecimal = dot < 0 ? undefined : trimmed.slice(dot + 1);
+  if (!suffixHeadPattern.test(rawHead)) return undefined;
+  if (rawDecimal !== undefined && !positiveDecimalPattern.test(rawDecimal)) return undefined;
+  const base = rawHead.replace(/[- ]/g, '');
+  const ordinal = LEGAL_SUFFIX_ORDINAL.get(base);
+  if (ordinal === undefined) return undefined;
+  return {
+    base,
+    ordinal,
+    suffix: rawDecimal === undefined ? base : `${base}.${rawDecimal}`,
+    ...(rawDecimal === undefined ? {} : { decimal: Number(rawDecimal) }),
+  };
+}
+
+const commaLabel = /^\d+(?:-[a-z]+(?:-[a-z]+)?)?$/;
+
+/** Labels refer to source numbering, including leading zeroes, decimal articles, and suffixed commas. */
 export const provisionAddressSchema = z
   .strictObject({
     article: z
       .string()
       .trim()
-      .regex(/^\d+$/)
-      .describe('Numeric article label with any leading zeroes.'),
+      .regex(/^\d+(?:\.[1-9]\d*)?$/)
+      .describe('Numeric article label with any leading zeroes or positive decimal suffix.'),
     suffix: z
       .string()
       .trim()
       .toLowerCase()
-      .pipe(legalSuffixSchema)
+      .overwrite((raw) => parseArticleSuffix(raw)?.suffix ?? raw)
+      .regex(canonicalArticleSuffix)
       .optional()
-      .describe('Italian article suffix such as bis or ter, if present.'),
+      .describe('Italian article suffix such as bis, bis.1, or viciessemel, if present.'),
     annex: z
       .int()
       .positive()
@@ -139,20 +297,24 @@ export const provisionAddressSchema = z
       .string()
       .trim()
       .toLowerCase()
-      .regex(/^(?:\d+)(?:-[a-z]+)?(?:(?:-|\.\.)(?:\d+)(?:-[a-z]+)?)?$/i)
+      .regex(/^\d+(?:-[a-z]+(?:-[a-z]+)?)?(?:(?:-|\.\.)\d+(?:-[a-z]+(?:-[a-z]+)?)?)?$/)
       .optional()
       .describe('Comma label or inclusive range, such as 1-bis or 1-bis..3.'),
     letter: z
       .string()
       .trim()
       .toLowerCase()
-      .regex(/^[a-z]+(?:-[a-z]+)?$/i)
+      .regex(/^[a-z]+(?:-[a-z]+(?:-[a-z]+)?)?$/)
       .optional()
       .describe('Letter within the selected single comma, such as a or e-bis, if specified.'),
   })
   .refine(({ comma, letter }) => !letter || (comma !== undefined && commaLabel.test(comma)), {
     path: ['letter'],
     message: 'A letter requires a single comma label.',
+  })
+  .refine(({ article, suffix }) => !(article.includes('.') && suffix !== undefined), {
+    path: ['suffix'],
+    message: 'A decimal article label cannot also carry a suffix.',
   })
   .describe('Normalized article, annex, comma, and letter address.');
 export type ProvisionAddress = z.infer<typeof provisionAddressSchema>;
@@ -240,6 +402,14 @@ export const SOURCE: Source = Object.freeze({
     'Fonte: Normattiva (www.normattiva.it), Istituto Poligrafico e Zecca dello Stato, CC BY 4.0. The data are free, non-authentic, and reformatted. The printed Gazzetta Ufficiale prevails.',
 });
 
+/** Typed reason why an act lookup did not resolve to a publication. */
+export const citationMissReasonSchema = z
+  .enum(['unrecognized_citation', 'unknown_act', 'cited_type_mismatch', 'unsupported_identifier'])
+  .describe(
+    'Whether the citation was unrecognized, unknown, mismatched by act type, or uses an unsupported identifier.',
+  );
+export type CitationMissReason = z.infer<typeof citationMissReasonSchema>;
+
 /** Per-citation outcome. Locators and normalized selectors can be reused as tool input. */
 export const citationResolutionSchema = z
   .discriminatedUnion('status', [
@@ -274,16 +444,7 @@ export const citationResolutionSchema = z
         citation: z.string().describe('Citation as supplied.'),
         status: z.literal('not_found').describe('No publication matches the supplied citation.'),
         found: z.literal(false).describe('The cited publication was not found.'),
-        reason: z
-          .enum([
-            'unrecognized_citation',
-            'unknown_act',
-            'cited_type_mismatch',
-            'unsupported_identifier',
-          ])
-          .describe(
-            'Whether the citation was unrecognized, unknown, mismatched by act type, or uses an unsupported identifier.',
-          ),
+        reason: citationMissReasonSchema,
         guidance: z.string().describe('How to reformulate or verify the citation.'),
         candidates: z
           .array(verifiedActIdentitySchema)

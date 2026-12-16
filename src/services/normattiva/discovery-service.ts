@@ -6,11 +6,17 @@ import { type ParsedCitation, parseCitation } from '../../domain/citations.js';
 import {
   type ActCoordinates,
   type ActRef,
+  type CitationMissReason,
   type CitationResolution,
   SOURCE,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { actCoordinatesKey, CONSTITUTION, isConstitution } from '../../domain/reference.js';
+import {
+  actCoordinatesKey,
+  CONSTITUTION,
+  isConstitution,
+  resolvePrintedAnnex,
+} from '../../domain/reference.js';
 import { actFromDetail } from './act-from-detail.js';
 import { getNormattivaClient } from './normattiva-client.js';
 import { searchActs, type searchInput } from './search-acts.js';
@@ -21,18 +27,24 @@ type WithoutCitation<T> = T extends unknown ? Omit<T, 'citation'> : never;
 type Resolution = WithoutCitation<CitationResolution>;
 type SearchWindow = z.output<typeof searchInput>;
 
-const retryGuidance =
-  'Use italylaw_list_reference for citation syntax, or try italylaw_search_acts with the act number and year.';
+type MissReason = Exclude<CitationMissReason, 'cited_type_mismatch'>;
+
+const missGuidance: Record<MissReason, string> = {
+  unknown_act:
+    'No matching act was found in Normattiva. Try italylaw_search_acts with the act number, year, or title keywords.',
+  unrecognized_citation:
+    'The citation could not be parsed. Check citation syntax with italylaw_list_reference, or pass Gazzetta coordinates.',
+  unsupported_identifier:
+    'This identifier format is not supported. Use a URN:NIR, ELI, Normattiva or Gazzetta Ufficiale URL, Italian citation, or Gazzetta coordinates; see italylaw_list_reference for supported formats.',
+};
 const candidateGuidance =
   'Select one candidate and retry using its codice_redazionale and data_gu.';
 
 /** Maximum number of citation resolutions attempted per request. */
 export const CITATION_BATCH_LIMIT = 25;
 
-function miss(
-  reason: 'unrecognized_citation' | 'unsupported_identifier' | 'unknown_act',
-): Resolution {
-  return { status: 'not_found', found: false, reason, guidance: retryGuidance };
+function miss(reason: MissReason): Resolution {
+  return { status: 'not_found', found: false, reason, guidance: missGuidance[reason] };
 }
 
 function resultFor(candidates: VerifiedActIdentity[]): Resolution {
@@ -215,13 +227,26 @@ function withSelectors(
   citation: string,
   locator: ActLocator,
   result: Resolution,
-): CitationResolution {
-  if (result.status !== 'found') return { citation, ...result };
+): { resolution: CitationResolution; unshiftedPrintedAnnex?: number } {
+  if (result.status !== 'found') return { resolution: { citation, ...result } };
+  let { provision } = locator;
+  let unshiftedPrintedAnnex: number | undefined;
+  if (provision?.annex !== undefined) {
+    const printed = locator.printedAnnex === true;
+    const { annex, shifted } = resolvePrintedAnnex(result.act, provision.annex, printed);
+    if (annex !== undefined && annex !== provision.annex) {
+      provision = { ...provision, annex };
+    }
+    if (printed && !shifted) unshiftedPrintedAnnex = provision.annex;
+  }
   return {
-    citation,
-    ...result,
-    ...(locator.provision && { provision: locator.provision }),
-    ...(locator.date_selection && { date_selection: locator.date_selection }),
+    resolution: {
+      citation,
+      ...result,
+      ...(provision && { provision }),
+      ...(locator.date_selection && { date_selection: locator.date_selection }),
+    },
+    ...(unshiftedPrintedAnnex !== undefined && { unshiftedPrintedAnnex }),
   };
 }
 
@@ -231,7 +256,7 @@ export async function resolveAct(ref: ActRef, signal: AbortSignal): Promise<Cita
   const locator = parseCitation(ref);
   const citation = typeof ref === 'string' ? ref : `${ref.codice_redazionale} (${ref.data_gu})`;
   if (locator.kind === 'coordinates' || locator.kind === 'citation') {
-    return withSelectors(citation, locator, await findAct(locator, signal));
+    return withSelectors(citation, locator, await findAct(locator, signal)).resolution;
   }
   return { citation, ...miss(locator.kind) };
 }
@@ -267,7 +292,12 @@ export async function lookupCitations(citations: string[], caller: AbortSignal) 
       const result = resolved.get(key) ?? (await findAct(locator, signal));
       signal.throwIfAborted();
       resolved.set(key, result);
-      results.push(withSelectors(citation, locator, result));
+      const { resolution, unshiftedPrintedAnnex } = withSelectors(citation, locator, result);
+      results.push(resolution);
+      if (result.status === 'found' && unshiftedPrintedAnnex !== undefined) {
+        const notice = `No printed-annex offset is recorded for ${result.act.label}; allegato ${unshiftedPrintedAnnex} was treated as attachment position ${unshiftedPrintedAnnex}.`;
+        if (!notices.includes(notice)) notices.push(notice);
+      }
       if (
         result.status === 'found' &&
         locator.kind === 'citation' &&
@@ -277,7 +307,7 @@ export async function lookupCitations(citations: string[], caller: AbortSignal) 
         locator.annex === 1
       ) {
         const notice =
-          'Normattiva may refuse detail API requests for Codice penale annex 1. The returned act link opens the official publication.';
+          'Normattiva may refuse dated and original detail API requests for Codice penale annex 1. The returned act link opens the official publication.';
         if (!notices.includes(notice)) notices.push(notice);
       }
     } catch (error) {

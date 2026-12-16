@@ -4,9 +4,31 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { extractEuReferences } from '@/domain/celex.js';
-import { parseCitation, parseProvisionAddress } from '@/domain/citations.js';
-import { dateSelectionSchema, resolveDateSelection, romeToday } from '@/domain/contracts.js';
-import { ACT_TYPES, articleUrn, findActType, normattivaEli } from '@/domain/reference.js';
+import {
+  parseCitation,
+  parseProvisionAddress,
+  parseProvisionSelector,
+} from '@/domain/citations.js';
+import {
+  citationMissReasonSchema,
+  dateSelectionSchema,
+  LEGAL_SUFFIX_ORDINAL,
+  legalSuffixPattern,
+  legalSuffixSchema,
+  parseArticleNumber,
+  parseArticleSuffix,
+  provisionAddressSchema,
+  resolveDateSelection,
+  romeToday,
+} from '@/domain/contracts.js';
+import {
+  ACT_TYPES,
+  articleUrn,
+  findActType,
+  normattivaEli,
+  printedAnnexOffset,
+  resolvePrintedAnnex,
+} from '@/domain/reference.js';
 import { assertLinearTime } from '../helpers/linear-time.js';
 
 describe('Italian citations', () => {
@@ -382,9 +404,462 @@ describe('Italian citations', () => {
       article: '01',
       comma: '1-bis..3',
     });
+    expect(parseProvisionAddress('1, commi 1-bis-3')).toMatchObject({
+      article: '1',
+      comma: '1-bis-3',
+    });
     expect(parseProvisionAddress('art. 1, commi 1..3, lettera a')).toBeUndefined();
     expect(parseProvisionAddress({ article: '1', annex: 0 })).toBeUndefined();
     expect(parseProvisionAddress('art. 1 extra')).toBeUndefined();
+  });
+
+  it('tracks printedAnnex only when annex came from allegato/all. text (#61)', () => {
+    expect(parseCitation('art. 13, allegato 2, D.Lgs. 2 luglio 2010, n. 104')).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      printedAnnex: true,
+      provision: { article: '13', annex: 2 },
+    });
+    expect(parseCitation('art. 13, allegato 2 c.p.a.')).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      printedAnnex: true,
+      provision: { article: '13', annex: 2 },
+    });
+    expect(parseCitation('allegato 2, D.Lgs. 104/2010')).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      printedAnnex: true,
+    });
+    expect(parseCitation('art. 13, all. n. 2, D.Lgs. 104/2010')).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      printedAnnex: true,
+      provision: { article: '13', annex: 2 },
+    });
+    const bareCpa = parseCitation('art. 13 c.p.a.');
+    expect(bareCpa).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      provision: { article: '13', annex: 2 },
+    });
+    expect(bareCpa).not.toHaveProperty('printedAnnex');
+    const urnAnnex = parseCitation('urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art13');
+    expect(urnAnnex).toMatchObject({
+      kind: 'citation',
+      annex: 2,
+      provision: { article: '13', annex: 2 },
+    });
+    expect(urnAnnex).not.toHaveProperty('printedAnnex');
+    expect(parseCitation('art. 13, allegato 0, D.Lgs. 104/2010')).toEqual({
+      kind: 'unrecognized_citation',
+    });
+    expect(parseCitation('allegato 0, D.Lgs. 104/2010')).toEqual({
+      kind: 'unrecognized_citation',
+    });
+  });
+
+  it('parses decimal articles and extended or variant Latin suffixes (#65)', () => {
+    expect(parseCitation('art. 5.2 L. 241/1990')).toMatchObject({
+      kind: 'citation',
+      number: '241',
+      year: 1990,
+      provision: { article: '5.2' },
+    });
+    expect(parseCitation('art. 416-bis.1 c.p.')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '416', suffix: 'bis.1', annex: 1 },
+    });
+    expect(parseCitation('art. 416 bis.1 c.p.')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '416', suffix: 'bis.1', annex: 1 },
+    });
+    expect(parseCitation('art. 518.1 c.p.')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '518.1', annex: 1 },
+    });
+    expect(parseCitation('art. 518-undevicies c.p.')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '518', suffix: 'undevicies', annex: 1 },
+    });
+    expect(parseCitation('art. 609-nonies c.p.')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '609', suffix: 'nonies', annex: 1 },
+    });
+    expect(parseCitation('art. 2-sex-decies D.Lgs. 196/2003')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '2', suffix: 'sexdecies' },
+    });
+    for (const form of ['98-vicies semel', '98-vicies-semel', '98-viciessemel']) {
+      expect(parseCitation(`art. ${form} D.Lgs. 259/2003`)).toMatchObject({
+        kind: 'citation',
+        provision: { article: '98', suffix: 'viciessemel' },
+      });
+    }
+    expect(
+      parseCitation('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art416bis.1'),
+    ).toMatchObject({
+      kind: 'citation',
+      provision: { article: '416', suffix: 'bis.1', annex: 1 },
+    });
+    expect(parseCitation('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art518.1')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '518.1', annex: 1 },
+    });
+    expect(
+      parseCitation('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art518undevicies'),
+    ).toMatchObject({
+      kind: 'citation',
+      provision: { article: '518', suffix: 'undevicies', annex: 1 },
+    });
+    expect(parseProvisionAddress('art. 416-bis.1')).toEqual({ article: '416', suffix: 'bis.1' });
+    expect(parseProvisionAddress('518.1')).toEqual({ article: '518.1' });
+    expect(parseProvisionAddress({ article: '416', suffix: 'bis.1' })).toEqual({
+      article: '416',
+      suffix: 'bis.1',
+    });
+    expect(parseProvisionAddress({ article: '98', suffix: 'Vicies Semel' })).toEqual({
+      article: '98',
+      suffix: 'viciessemel',
+    });
+    expect(
+      parseProvisionAddress({ article: '1', comma: '2-nonies', letter: 'eee-nonies' }),
+    ).toEqual({
+      article: '1',
+      comma: '2-nonies',
+      letter: 'eee-nonies',
+    });
+    expect(
+      parseProvisionAddress({ article: '1', comma: '2-sex-decies', letter: 'a-vicies-semel' }),
+    ).toEqual({
+      article: '1',
+      comma: '2-sex-decies',
+      letter: 'a-vicies-semel',
+    });
+    expect(parseProvisionAddress('art. 1, comma 1-vicies semel, lett. h-duodevicies')).toEqual({
+      article: '1',
+      comma: '1-vicies-semel',
+      letter: 'h-duodevicies',
+    });
+    expect(parseCitation('art. 10-quater decies L. 241/1990')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '10', suffix: 'quaterdecies' },
+    });
+    expect(parseCitation('art. 10-octies decies L. 241/1990')).toMatchObject({
+      kind: 'citation',
+      provision: { article: '10', suffix: 'octiesdecies' },
+    });
+    expect(
+      parseCitation('urn:nir:stato:legge:1990-08-07;241~art10-com1-vicies-semel-leta-sex-decies'),
+    ).toMatchObject({
+      kind: 'citation',
+      provision: { article: '10', comma: '1-vicies-semel', letter: 'a-sex-decies' },
+    });
+    // URNs reject spaces inside compound suffixes on ~art and -com just as on -let.
+    expect(
+      parseCitation('urn:nir:stato:decreto.legislativo:2003-08-01;259~art98vicies semel'),
+    ).toEqual({ kind: 'unsupported_identifier' });
+    expect(
+      parseCitation('urn:nir:stato:legge:1990-08-07;241~art10-com1-vicies semel-leta'),
+    ).toEqual({ kind: 'unsupported_identifier' });
+    expect(
+      articleUrn('urn:nir:stato:regio.decreto:1930-10-19;1398', {
+        article: '518',
+        suffix: 'undevicies',
+        annex: 1,
+      }),
+    ).toBe('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art518undevicies');
+    expect(
+      articleUrn('urn:nir:stato:regio.decreto:1930-10-19;1398', {
+        article: '416',
+        suffix: 'bis.1',
+        annex: 1,
+      }),
+    ).toBe('urn:nir:stato:regio.decreto:1930-10-19;1398:1~art416bis.1');
+    for (const bad of [
+      'art. 5.0 L. 241/1990',
+      'art. 5.01 L. 241/1990',
+      'art. 416-bis.0 c.p.',
+      'art. 416-bis.1.2 c.p.',
+      'art. 416.1-bis c.p.',
+      'art. 314/2 c.c.',
+    ]) {
+      expect(parseCitation(bad), bad).toEqual({ kind: 'unrecognized_citation' });
+    }
+    for (const badUrn of [
+      'urn:nir:stato:legge:1990-08-07;241~art5.0',
+      'urn:nir:stato:legge:1990-08-07;241~art5.01',
+      'urn:nir:stato:legge:1990-08-07;241~art416bis.0',
+      'urn:nir:stato:legge:1990-08-07;241~art416bis.1.2',
+      'urn:nir:stato:legge:1990-08-07;241~art416.1bis',
+    ]) {
+      expect(parseCitation(badUrn), badUrn).toEqual({ kind: 'unsupported_identifier' });
+    }
+    expect(parseProvisionAddress({ article: '416.1', suffix: 'bis' })).toBeUndefined();
+    expect(parseProvisionAddress({ article: '416', suffix: '-bis' })).toBeUndefined();
+    expect(parseProvisionAddress({ article: '416', suffix: 'bis-' })).toBeUndefined();
+    expect(parseProvisionAddress({ article: '416', suffix: 'bis .1' })).toBeUndefined();
+    expect(parseProvisionAddress('314/2')).toBeUndefined();
+    expect(parseProvisionAddress('art. 5.0')).toBeUndefined();
+    expect(parseProvisionAddress('art. 416-bis.1.2')).toBeUndefined();
+    expect(provisionAddressSchema.safeParse({ article: '1', extra: true }).success).toBe(false);
+    expect(parseCitation('urn:nir:stato:legge:1990-08-07;241~art10-com1-leta sex-decies')).toEqual({
+      kind: 'unsupported_identifier',
+    });
+  });
+
+  it('exposes canonical suffix ordinals, parsers, and printed-annex helpers', () => {
+    expect(legalSuffixSchema.options).toHaveLength(34);
+    expect(LEGAL_SUFFIX_ORDINAL.size).toBe(34);
+    for (const option of legalSuffixSchema.options) {
+      expect(option).toMatch(/^[a-z]+$/);
+      const ordinal = LEGAL_SUFFIX_ORDINAL.get(option);
+      expect(ordinal).toBeGreaterThanOrEqual(2);
+      expect(ordinal).toBeLessThanOrEqual(30);
+    }
+    expect(LEGAL_SUFFIX_ORDINAL.get('nonies')).toBe(LEGAL_SUFFIX_ORDINAL.get('novies'));
+    expect(LEGAL_SUFFIX_ORDINAL.get('quindecies')).toBe(
+      LEGAL_SUFFIX_ORDINAL.get('quinquiesdecies'),
+    );
+    expect(LEGAL_SUFFIX_ORDINAL.get('sexdecies')).toBe(LEGAL_SUFFIX_ORDINAL.get('sexiesdecies'));
+    expect(LEGAL_SUFFIX_ORDINAL.get('duodevicies')).toBe(LEGAL_SUFFIX_ORDINAL.get('octiesdecies'));
+    expect(LEGAL_SUFFIX_ORDINAL.get('undevicies')).toBe(LEGAL_SUFFIX_ORDINAL.get('noviesdecies'));
+    expect(LEGAL_SUFFIX_ORDINAL.get('viciessemel')).toBe(21);
+    expect(LEGAL_SUFFIX_ORDINAL.get('tricies')).toBe(30);
+    expect(LEGAL_SUFFIX_ORDINAL.get('constructor')).toBeUndefined();
+    expect(LEGAL_SUFFIX_ORDINAL.get('__proto__')).toBeUndefined();
+
+    const pat = legalSuffixPattern();
+    expect(pat.indexOf('vicies[- ]?semel')).toBeLessThan(pat.indexOf('|vicies|'));
+    expect(new RegExp(`^(?:${legalSuffixPattern('')})$`).test('viciessemel')).toBe(true);
+    expect(new RegExp(`^(?:${legalSuffixPattern('')})$`).test('vicies-semel')).toBe(false);
+
+    expect(parseArticleNumber('05')).toEqual({ base: '05' });
+    expect(parseArticleNumber('05.1')).toEqual({ base: '05', decimal: 1 });
+    expect(parseArticleNumber('473.72')).toEqual({ base: '473', decimal: 72 });
+    expect(parseArticleNumber('5.999999999999999999999')?.decimal).toBeGreaterThan(214_748_363);
+    for (const bad of ['', '5.0', '5.01', '5.1.2', '5.', '.1', '1e5', '5 ', ' 5']) {
+      expect(parseArticleNumber(bad), bad).toBeUndefined();
+    }
+
+    expect(parseArticleSuffix('  Vicies-Semel.12  ')).toEqual({
+      base: 'viciessemel',
+      ordinal: 21,
+      suffix: 'viciessemel.12',
+      decimal: 12,
+    });
+    expect(parseArticleSuffix('undevicies')).toEqual({
+      base: 'undevicies',
+      ordinal: 19,
+      suffix: 'undevicies',
+    });
+    expect(parseArticleSuffix('nonies')).toEqual({
+      base: 'nonies',
+      ordinal: 9,
+      suffix: 'nonies',
+    });
+    expect(parseArticleSuffix('bis.999999999999999999999')).toMatchObject({
+      base: 'bis',
+      ordinal: 2,
+      suffix: 'bis.999999999999999999999',
+    });
+    expect(parseArticleSuffix('bis.999999999999999999999')?.decimal).toBeGreaterThan(214_748_363);
+    for (const bad of [
+      '',
+      'foo',
+      '-bis',
+      'bis-',
+      'bis .1',
+      'bis. 1',
+      'bis.0',
+      'bis.01',
+      'bis.1.2',
+      'bis.1e5',
+      'bis.',
+      '.1',
+      'bis-1',
+      'b i s',
+      'b---i---s',
+      'vicies  semel',
+      'vicies--semel',
+      'constructor',
+      '__proto__',
+    ]) {
+      expect(parseArticleSuffix(bad), bad).toBeUndefined();
+    }
+
+    expect(citationMissReasonSchema.options).toEqual([
+      'unrecognized_citation',
+      'unknown_act',
+      'cited_type_mismatch',
+      'unsupported_identifier',
+    ]);
+
+    const dlgs104 = { type_code: 'PLL', number: '104', enacted_on: '2010-07-02' };
+    const cc = { type_code: 'PRD', number: '262', enacted_on: '1942-03-16' };
+    const dlgs36 = { type_code: 'PLL', number: '36', enacted_on: '2023-03-31' };
+    expect(printedAnnexOffset(dlgs104)).toBe(1);
+    expect(printedAnnexOffset(cc)).toBeUndefined();
+    expect(printedAnnexOffset(dlgs36)).toBeUndefined();
+    expect(printedAnnexOffset({})).toBeUndefined();
+    expect(resolvePrintedAnnex(dlgs104, 2, true)).toEqual({ annex: 3, shifted: true });
+    expect(resolvePrintedAnnex(dlgs104, 2, false)).toEqual({ annex: 2, shifted: false });
+    expect(resolvePrintedAnnex(dlgs104, undefined, true)).toEqual({ shifted: false });
+    expect(resolvePrintedAnnex(dlgs104, undefined, false)).toEqual({ shifted: false });
+    expect(resolvePrintedAnnex(cc, 2, true)).toEqual({ annex: 2, shifted: false });
+    expect(resolvePrintedAnnex(dlgs104, Number.MAX_SAFE_INTEGER, true)).toEqual({
+      annex: Number.MAX_SAFE_INTEGER,
+      shifted: false,
+    });
+
+    expect(parseProvisionSelector('art. 13, allegato 2')).toEqual({
+      address: { article: '13', annex: 2 },
+      printedAnnex: true,
+    });
+    expect(parseProvisionSelector('13, all. 2')).toEqual({
+      address: { article: '13', annex: 2 },
+      printedAnnex: true,
+    });
+    expect(parseProvisionSelector('art. 13')).toEqual({
+      address: { article: '13' },
+      printedAnnex: false,
+    });
+    expect(parseProvisionSelector('416-bis.1')).toEqual({
+      address: { article: '416', suffix: 'bis.1' },
+      printedAnnex: false,
+    });
+    expect(parseProvisionSelector('art. 13, allegato 0')).toBeUndefined();
+    expect(parseProvisionSelector('art. 13, allegato 2 extra')).toBeUndefined();
+  });
+
+  it('accepts Gazzetta Ufficiale links, Normattiva detail links, and empty !vig= (#72)', () => {
+    for (const scheme of ['http', 'https']) {
+      for (const prefix of ['', 'www.']) {
+        const n2ls = parseCitation(
+          `${scheme}://${prefix}normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1990-08-07;241!vig=`,
+        );
+        expect(n2ls).toMatchObject({
+          kind: 'citation',
+          urn: 'urn:nir:stato:legge:1990-08-07;241',
+        });
+        expect(n2ls).not.toHaveProperty('date_selection');
+
+        expect(
+          parseCitation(
+            `${scheme}://${prefix}normattiva.it/atto/caricaDettaglioAtto?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090g0294`,
+          ),
+        ).toEqual({
+          kind: 'coordinates',
+          coordinates: { data_gu: '1990-08-18', codice_redazionale: '090G0294' },
+        });
+
+        expect(
+          parseCitation(`${scheme}://${prefix}gazzettaufficiale.it/eli/id/2022/12/29/22g00211/sg`),
+        ).toEqual({
+          kind: 'coordinates',
+          coordinates: { data_gu: '2022-12-29', codice_redazionale: '22G00211' },
+        });
+
+        expect(
+          parseCitation(
+            `${scheme}://${prefix}gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2023-03-31&atto.codiceRedazionale=23G00044&elenco30giorni=false&tipoDettaglio=originario&dataVigenza=not-a-date`,
+          ),
+        ).toEqual({
+          kind: 'coordinates',
+          coordinates: { data_gu: '2023-03-31', codice_redazionale: '23G00044' },
+        });
+      }
+    }
+
+    const base =
+      'https://www.normattiva.it/atto/caricaDettaglioAtto?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090G0294';
+    const coords = { data_gu: '1990-08-18', codice_redazionale: '090G0294' };
+    expect(parseCitation(`${base}&tipoDettaglio=ORIGINARIO`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+      date_selection: { kind: 'original' },
+    });
+    expect(parseCitation(`${base}&dataVigenza=16/12/2026`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+      date_selection: { kind: 'date', as_of: '2026-12-16' },
+    });
+    expect(parseCitation(`${base}&dataVigenza=29%2F02%2F2024`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+      date_selection: { kind: 'date', as_of: '2024-02-29' },
+    });
+    expect(parseCitation(`${base}&tipoDettaglio=originario&dataVigenza=16/12/2026`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+      date_selection: { kind: 'original' },
+    });
+    expect(parseCitation(`${base}&tipoDettaglio=vigente&dataVigenza=`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+    });
+    expect(parseCitation(`${base}&tipoDettaglio=multivigenza&qId=&classica=true`)).toEqual({
+      kind: 'coordinates',
+      coordinates: coords,
+    });
+    expect(
+      parseCitation('https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/SG/'),
+    ).toEqual({
+      kind: 'coordinates',
+      coordinates: { data_gu: '2022-12-29', codice_redazionale: '22G00211' },
+    });
+
+    for (const emptyVig of [
+      'urn:nir:stato:legge:1990-08-07;241!vig=',
+      'urn:nir:stato:legge:1990-08-07;241!VIG=',
+      'urn:nir:stato:legge:1990-08-07;241~art3!vig=',
+      'urn:nir:stato:legge:1990-08-07;241~art3-com1-leta!vig=',
+      'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1990-08-07;241%21vig%3D',
+    ]) {
+      const parsed = parseCitation(emptyVig);
+      expect(parsed.kind, emptyVig).toBe('citation');
+      expect(parsed, emptyVig).not.toHaveProperty('date_selection');
+    }
+
+    for (const rejected of [
+      `${base}&dataVigenza=31/02/2026`,
+      `${base}&dataVigenza=29/02/2023`,
+      `${base}&dataVigenza=2026-12-16`,
+      `${base}&dataVigenza=01/01/0000`,
+      `${base}&dataVigenza=1/2/2026`,
+      `${base}&dataVigenza=%20`,
+      `${base}&tipoDettaglio=originario&dataVigenza=31/02/2026`,
+      `${base}&tipoDettaglio=originario&tipoDettaglio=vigente`,
+      `${base}&dataVigenza=&dataVigenza=`,
+      `${base}&atto.codiceRedazionale=090G0294`,
+      `${base}&atto.dataPubblicazioneGazzetta=1990-08-18`,
+      'https://www.normattiva.it/atto/caricaDettaglioAtto?atto.dataPubblicazioneGazzetta=1990-08-18',
+      'https://www.normattiva.it/atto/caricaDettaglioAtto?atto.codiceRedazionale=090G0294',
+      'https://www.normattiva.it/eli/id/2022/12/29/22G00211/sg',
+      '/eli/id/2022/12/29/22G00211/sg',
+      'https://www.normattiva.it/eli/id/1990/08/18/090G0294/ORIGINAL?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090G0294',
+      'https://www.normattiva.it/uri-res/N2Ls?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090G0294',
+      'https://www.normattiva.it/%ZZ/caricaDettaglioAtto?atto.dataPubblicazioneGazzetta=1990-08-18&atto.codiceRedazionale=090G0294',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/s1',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/s5',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/ORIGINAL',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/CONSOLIDATED',
+      'https://www.gazzettaufficiale.it/eli/gu/1930/10/26/251/sg/pdf',
+      'https://www.gazzettaufficiale.it/eli/id/2023/02/29/23G00001/sg',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/sg?foo=1',
+      'https://www.gazzettaufficiale.it:8443/eli/id/2022/12/29/22G00211/sg',
+      'https://user:pass@www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/sg',
+      'https://www.gazzettaufficiale.it/eli/id/2022/12/29/22G00211/sg#top',
+      'https://www.gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2023-03-31&atto.codiceRedazionale=23G00044&atto.codiceRedazionale=23G00045',
+      'urn:nir:stato:legge:1990-08-07;241!vig=2026',
+      'urn:nir:stato:legge:1990-08-07;241!vig=abc',
+      'urn:nir:stato:legge:1990-08-07;241!vig=%20',
+      'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1990-08-07;241!vig=%20',
+      'urn:nir:stato:legge:1990-08-07;241!vig=2023-02-29',
+      'urn:nir:stato:legge:1990-08-07;241@originale!vig=',
+    ]) {
+      expect(parseCitation(rejected), rejected).toEqual({ kind: 'unsupported_identifier' });
+    }
   });
 
   it('parses worst-case citation and selector inputs in linear time', () => {
@@ -407,6 +882,40 @@ describe('Italian citations', () => {
       [
         'repeated crlf whitespace',
         (n) => `legge 7 agosto 1990${'  \r\n'.repeat(Math.floor(n / 4))}!`,
+      ],
+    ]);
+    const expectUnrecognized = (input: string) => {
+      expect(parseCitation(input).kind).toBe('unrecognized_citation');
+    };
+    assertLinearTime(expectUnrecognized, [
+      ['long decimal article with .0 tail', (n) => `art. ${'1'.repeat(n)}.0`],
+      ['long decimal fraction with .0 tail', (n) => `art. 1.${'1'.repeat(n)}.0`],
+      ['long decimal line ending in newline y', (n) => `art. 1.${'1'.repeat(n)}.0\ny`],
+      ['compound suffix with long tail', (n) => `art. 1-vicies ${'a'.repeat(n)}`],
+      ['repeated sex- prefix', (n) => `art. 1-${'sex-'.repeat(Math.floor(n / 4))}x`],
+      ['repeated vicies- prefix', (n) => `art. 1-${'vicies-'.repeat(Math.floor(n / 7))}x`],
+      [
+        'compound suffix with repeated crlf',
+        (n) => `art. 1-vicies${'  \r\n'.repeat(Math.floor(n / 4))}!`,
+      ],
+    ]);
+    const expectUnsupported = (input: string) => {
+      expect(parseCitation(input).kind).toBe('unsupported_identifier');
+    };
+    assertLinearTime(expectUnsupported, [
+      [
+        'normattiva query url with many params',
+        (n) =>
+          `https://www.normattiva.it/atto/caricaDettaglioAtto?${'x=1&'.repeat(Math.floor(n / 4))}`,
+      ],
+      [
+        'gazzetta eli with long code and rejected series',
+        (n) => `https://www.gazzettaufficiale.it/eli/id/2022/12/29/${'A'.repeat(n)}/s1`,
+      ],
+      [
+        'n2ls url with long tail before empty !vig=',
+        (n) =>
+          `https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1990-08-07;241${'a'.repeat(n)}!vig=`,
       ],
     ]);
   }, 0);

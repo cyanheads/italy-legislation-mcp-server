@@ -5,7 +5,7 @@ import {
   type DateSelection,
   type ISODate,
   isoDateSchema,
-  legalSuffixSchema,
+  legalSuffixPattern,
   type ProvisionAddress,
   provisionAddressSchema,
   romeToday,
@@ -23,6 +23,8 @@ import {
 interface CitationSelectors {
   annex?: number;
   date_selection?: DateSelection;
+  /** Present only when `annex` came from `allegato N` / `all. N` text (never a code alias or URN `:<n>`). */
+  printedAnnex?: true;
   provision?: ProvisionAddress;
 }
 
@@ -40,9 +42,12 @@ export type ParsedCitation =
     } & CitationSelectors)
   | { kind: 'unrecognized_citation' | 'unsupported_identifier' };
 
-const suffix = legalSuffixSchema.options.join('|');
-const articleLabel = `(\\d+)(?:[- ]?(${suffix}))?`;
+const suffix = legalSuffixPattern();
+const urnSuffix = legalSuffixPattern('-?');
+const articleLabel = `(\\d+(?:\\.[1-9]\\d*)?)(?:[- ]?((?:${suffix})(?:\\.[1-9]\\d*)?))?(?!\\.\\d)`;
 const commaLabel = `\\d+(?:[- ]?(?:${suffix}))?`;
+const urnArticleLabel = `(\\d+(?:\\.[1-9]\\d*)?)(?:[- ]?((?:${urnSuffix})(?:\\.[1-9]\\d*)?))?(?!\\.\\d)`;
+const urnCommaLabel = `\\d+(?:[- ]?(?:${urnSuffix}))?`;
 const articleToken = new RegExp(`\\b(?:art(?:icolo)?\\.?\\s*)${articleLabel}\\b`, 'i');
 const commaToken = new RegExp(
   `\\b(?:comm[ai]|co\\.)\\s*(${commaLabel}(?:(?:\\.\\.|-)${commaLabel})?)\\b`,
@@ -60,7 +65,10 @@ const leadingBareArticle = new RegExp(
 );
 
 function commaSelector(label: string | undefined): string | undefined {
-  return label?.toLowerCase().replace(/(\d)\s*([a-z])/g, '$1-$2');
+  return label
+    ?.toLowerCase()
+    .replace(/(\d)\s*([a-z])/g, '$1-$2')
+    .replace(/\s+/g, '-');
 }
 
 function letterSelector(label: string | undefined): string | undefined {
@@ -85,18 +93,21 @@ function stripConnectors(value: string): string {
 }
 
 function splitProvision(value: string): {
-  remainder: string;
-  hasArticle: boolean;
-  provision?: ProvisionAddress;
   annex?: number;
+  hasArticle: boolean;
+  printedAnnex: boolean;
+  provision?: ProvisionAddress;
+  remainder: string;
 } {
   const article = articleToken.exec(value);
   const annexTokenMatch = annexToken.exec(value);
+  const printedAnnex = annexTokenMatch !== null;
   const annex = annexTokenMatch?.[1] === undefined ? undefined : Number(annexTokenMatch[1]);
   if (!article) {
     return {
       remainder: stripConnectors(annexTokenMatch ? value.replace(annexTokenMatch[0], ' ') : value),
       hasArticle: false,
+      printedAnnex,
       ...(annex === undefined ? {} : { annex }),
     };
   }
@@ -115,34 +126,46 @@ function splitProvision(value: string): {
   return {
     remainder: stripConnectors(value),
     hasArticle: true,
+    printedAnnex,
     ...(parsed.success ? { provision: parsed.data } : {}),
   };
 }
 
-/** Parse a structured address or an Italian article, comma, letter and annex selector. */
-export function parseProvisionAddress(
-  input: string | ProvisionAddress,
-): ProvisionAddress | undefined {
-  const value = typeof input === 'string' ? input.trim() : input;
-  if (typeof value !== 'string') {
-    const parsed = provisionAddressSchema.safeParse(value);
-    return parsed.success ? parsed.data : undefined;
-  }
+/** Parsed Italian provision selector together with whether `annex` came from `allegato N` / `all. N` text. */
+export interface ParsedProvisionSelector {
+  address: ProvisionAddress;
+  printedAnnex: boolean;
+}
+
+/** Parse an Italian provision selector string and report whether `annex` came from `allegato N` / `all. N`. */
+export function parseProvisionSelector(input: string): ParsedProvisionSelector | undefined {
+  const value = input.trim();
   const bareArticle = articleOnly.exec(value);
   if (bareArticle) {
     const parsed = provisionAddressSchema.safeParse({
       article: bareArticle[1],
       suffix: bareArticle[2]?.toLowerCase(),
     });
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? { address: parsed.data, printedAnnex: false } : undefined;
   }
   const selector = leadingBareArticle.test(value) ? `art. ${value}` : value;
-  const { provision, remainder } = splitProvision(selector);
-  return remainder ? undefined : provision;
+  const { provision, remainder, printedAnnex } = splitProvision(selector);
+  return remainder || !provision ? undefined : { address: provision, printedAnnex };
+}
+
+/** Parse a structured address or an Italian article, comma, letter and annex selector. */
+export function parseProvisionAddress(
+  input: string | ProvisionAddress,
+): ProvisionAddress | undefined {
+  if (typeof input !== 'string') {
+    const parsed = provisionAddressSchema.safeParse(input);
+    return parsed.success ? parsed.data : undefined;
+  }
+  return parseProvisionSelector(input)?.address;
 }
 
 const urnGrammar = new RegExp(
-  `^urn:nir:([a-z.]+):([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${articleLabel}(?:-com(${commaLabel})(?:-let([a-z]+(?:-(?:${suffix}))?))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2}))?$`,
+  `^urn:nir:([a-z.]+):([a-z.]+):(\\d{4}(?:-\\d{2}-\\d{2})?)(?:;(\\d+))?(?::(\\d+))?(?:~art${urnArticleLabel}(?:-com(${urnCommaLabel})(?:-let([a-z]+(?:-(?:${urnSuffix}))?))?)?)?(?:(@originale)|!vig=(\\d{4}-\\d{2}-\\d{2})?)?$`,
 );
 
 /** Types Normattiva's own links name by the issuing office and the bare token `decreto`. */
@@ -206,6 +229,7 @@ function parseUrn(value: string): ParsedCitation {
     comma: commaSelector(comma),
     letter,
   });
+  if (article !== undefined && !parsed.success) return { kind: 'unsupported_identifier' };
   const urn = `urn:nir:stato:${type.urn_token}:${date}${number ? `;${number}` : ''}`;
   const dateSelection = original
     ? ({ kind: 'original' } as const)
@@ -267,25 +291,95 @@ function parseEli(value: string): ParsedCitation {
   return { kind: 'coordinates', coordinates: coordinates.data };
 }
 
+const normattivaHosts = new Set(['normattiva.it', 'www.normattiva.it']);
+const gazzettaHosts = new Set(['gazzettaufficiale.it', 'www.gazzettaufficiale.it']);
+
+type ParamRead = { ok: true; value?: string } | { ok: false };
+
+function singleParam(params: URLSearchParams, name: string): ParamRead {
+  const values = params.getAll(name);
+  if (values.length > 1) return { ok: false };
+  return values[0] === undefined ? { ok: true } : { ok: true, value: values[0] };
+}
+
+function parseItalianSlashDate(value: string): ISODate | undefined {
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  if (!match) return undefined;
+  const [, day, month, year] = match;
+  const parsed = isoDateSchema.safeParse(`${year}-${month}-${day}`);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function parseGazzettaEli(value: string): ParsedCitation {
+  const match = /^\/eli\/id\/(\d{4})\/(\d{2})\/(\d{2})\/([a-z0-9]+)\/sg\/?$/i.exec(value);
+  if (!match) return { kind: 'unsupported_identifier' };
+  const [, year, month, day, code] = match;
+  const coordinates = actCoordinatesSchema.safeParse({
+    codice_redazionale: code,
+    data_gu: `${year}-${month}-${day}`,
+  });
+  return coordinates.success
+    ? { kind: 'coordinates', coordinates: coordinates.data }
+    : { kind: 'unsupported_identifier' };
+}
+
+function parseOfficialQueryUrl(params: URLSearchParams, includeVersion: boolean): ParsedCitation {
+  const published = singleParam(params, 'atto.dataPubblicazioneGazzetta');
+  const code = singleParam(params, 'atto.codiceRedazionale');
+  if (!published.ok || !code.ok || !published.value || !code.value) {
+    return { kind: 'unsupported_identifier' };
+  }
+  const coordinates = actCoordinatesSchema.safeParse({
+    codice_redazionale: code.value,
+    data_gu: published.value,
+  });
+  if (!coordinates.success) return { kind: 'unsupported_identifier' };
+  if (!includeVersion) return { kind: 'coordinates', coordinates: coordinates.data };
+
+  const detail = singleParam(params, 'tipoDettaglio');
+  const asOfParam = singleParam(params, 'dataVigenza');
+  if (!detail.ok || !asOfParam.ok) return { kind: 'unsupported_identifier' };
+  let asOf: ISODate | undefined;
+  if (asOfParam.value) {
+    asOf = parseItalianSlashDate(asOfParam.value);
+    if (!asOf) return { kind: 'unsupported_identifier' };
+  }
+  const dateSelection: DateSelection | undefined =
+    detail.value?.toLowerCase() === 'originario'
+      ? { kind: 'original' }
+      : asOf
+        ? { kind: 'date', as_of: asOf }
+        : undefined;
+  return {
+    kind: 'coordinates',
+    coordinates: coordinates.data,
+    ...(dateSelection ? { date_selection: dateSelection } : {}),
+  };
+}
+
 function parseOfficialUrl(value: string): ParsedCitation {
   const url = URL.parse(value);
-  if (
-    !url ||
-    !['https:', 'http:'].includes(url.protocol) ||
-    !['normattiva.it', 'www.normattiva.it'].includes(url.hostname) ||
-    url.port ||
-    url.username ||
-    url.password ||
-    url.hash
-  ) {
+  if (!url || !['https:', 'http:'].includes(url.protocol)) {
+    return { kind: 'unsupported_identifier' };
+  }
+  const isNormattiva = normattivaHosts.has(url.hostname);
+  const isGazzetta = gazzettaHosts.has(url.hostname);
+  if ((!isNormattiva && !isGazzetta) || url.port || url.username || url.password || url.hash) {
     return { kind: 'unsupported_identifier' };
   }
   const path = decodeOnce(url.pathname);
-  if (path?.toLowerCase() === '/uri-res/n2ls' && url.search) {
+  if (!path) return { kind: 'unsupported_identifier' };
+  const lowerPath = path.toLowerCase();
+  if (isNormattiva && lowerPath === '/uri-res/n2ls') {
+    if (!url.search) return { kind: 'unsupported_identifier' };
     const urn = decodeOnce(url.search.slice(1));
     return urn ? parseUrn(urn) : { kind: 'unsupported_identifier' };
   }
-  return path && !url.search ? parseEli(path) : { kind: 'unsupported_identifier' };
+  if (lowerPath.startsWith('/eli/')) {
+    if (url.search) return { kind: 'unsupported_identifier' };
+    return isNormattiva ? parseEli(path) : parseGazzettaEli(path);
+  }
+  return parseOfficialQueryUrl(url.searchParams, isNormattiva);
 }
 
 const months = [
@@ -545,6 +639,7 @@ export function parseCitation(input: string | ActCoordinates): ParsedCitation {
   return {
     ...act,
     ...(selectedAnnex === undefined ? {} : { annex: selectedAnnex }),
+    ...(explicitAnnex === undefined ? {} : { printedAnnex: true as const }),
     ...(provision
       ? {
           provision:

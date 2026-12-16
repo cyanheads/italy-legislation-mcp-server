@@ -68,8 +68,9 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 ### `italylaw_get_provision` <sub>tool</sub>
 
-- `act` (GU coordinates, or a citation, URN:NIR, ELI, or Normattiva URL) plus up to 10 `provisions` per call, as text (`art. 3-bis, comma 1, lettera a`) or `{ article, suffix, annex, comma, letter }`; a citation that names an article can stand alone
+- `act` (GU coordinates, or a citation, URN:NIR, ELI, or Normattiva URL) plus up to 10 `provisions` per call, as text (`art. 3-bis, comma 1, lettera a`) or `{ article, suffix, annex, comma, letter }`; a citation that names an article can stand alone. `annex` counts the attachments in the order Normattiva publishes them, so an unnumbered one such as an index makes it higher than the printed number
 - `as_of` (a Rome calendar date) or `original: true`, defaulting to the text in force today in Rome; `outline: true` lists an article's addressable commi, and a whole article over 12,000 characters with several commi comes back as that outline
+- Dated and original text needs an act with a `urn`. Acts without one, and regi decreti-legge, are read only in their current form: a dated read answers when that form was already in force, and otherwise the result links the official page
 - Each result is `found` (with `text_markdown`, `valid_from` / `valid_to`, `scheduled`, and `text_source`), `not_found` with a typed `reason`, `ambiguous`, `outline`, `upstream_refused`, or `unsupported_address`; selectors past the cap or the 50-second budget return in `unprocessed`
 - A `partial: true` outline can end before the article does. Use `italylaw_get_act` for the full current article or follow the official link for the original or dated version. Plain-text articles with no printed comma numbers can still be read as a whole.
 

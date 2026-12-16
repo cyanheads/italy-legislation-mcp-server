@@ -1,6 +1,6 @@
 # italy-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-11 11:20:41
+Generated on: 2026-12-16 07:41:48
 
 ```text
 italy-legislation-mcp-server/
@@ -172,6 +172,7 @@ italy-legislation-mcp-server/
 │   │       ├── discovery-service.ts
 │   │       ├── export-admission.ts
 │   │       ├── export-archive.ts
+│   │       ├── export-filters.ts
 │   │       ├── export-service.ts
 │   │       ├── normattiva-client.ts
 │   │       ├── normattiva-dto.ts
@@ -192,6 +193,7 @@ italy-legislation-mcp-server/
 │   │   ├── normattiva-26G00231.xml
 │   │   ├── normattiva-26G00244.xml
 │   │   ├── normattiva-26G00245.xml
+│   │   ├── normattiva-dlgs104-2010-annex2-art1.html
 │   │   ├── normattiva-l127-1997-art6.html
 │   │   └── normattiva-tuir-art10.html
 │   ├── helpers/
@@ -235,6 +237,7 @@ italy-legislation-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

@@ -14,13 +14,23 @@ import {
   exportOwner,
 } from '../export-schemas.js';
 
+const publicationDateNotice =
+  'Event dates (published_on and valid_from) are Gazzetta Ufficiale publication dates of the underlying instrument, not entry-into-force dates; article text can change later. Use italylaw_get_provision for article wording and validity dates (valid_from, valid_to).';
+const emptySourcesNotice =
+  'Normattiva names no source act for one or more lifecycle events on this page; the change may come from a court ruling or a Gazzetta Ufficiale notice.';
+
 const version = z
   .strictObject({
     number: z
       .int()
       .nonnegative()
       .describe('Stable upstream version number or zero-based source sequence.'),
-    valid_from: isoDateSchema.describe('Date of the corresponding act-level lifecycle event.'),
+    valid_from: isoDateSchema.describe(
+      'Gazzetta Ufficiale publication date of the instrument behind this lifecycle event (court rulings and notices included), not the entry-into-force date; article text can change later. Prefer published_on, which carries the same date.',
+    ),
+    published_on: isoDateSchema.describe(
+      'Gazzetta Ufficiale publication date of the instrument behind this lifecycle event (court rulings and notices included); article text can change later. Use italylaw_get_provision for article wording and validity dates.',
+    ),
     event_id: z.string().describe('Event ID from the Akoma Ntoso lifecycle.'),
     sources: z
       .array(
@@ -50,16 +60,20 @@ const bill = z
 export const listVersionsTool = tool('italylaw_list_versions', {
   title: 'List Italian act lifecycle events',
   description:
-    'List act-level lifecycle events newest first, with linked source acts and parliamentary bills. Filter by inclusive lifecycle dates and page with offset. The dates describe the act lifecycle. For the text of an article on a particular date, use italylaw_get_provision. Pending export tokens also work with italylaw_get_act.',
+    'List act-level lifecycle events newest first, with linked source acts and parliamentary bills. Event dates (published_on and valid_from) and the inclusive from/to filters are Gazzetta Ufficiale publication dates of the underlying instrument (court rulings and notices included), not entry-into-force dates; article text can change later. Page with offset. For the wording and validity dates of an article, use italylaw_get_provision. Pending export tokens also work with italylaw_get_act.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.strictObject({
     ...exportInputFields,
     from: isoDateSchema
       .optional()
-      .describe('Start of the inclusive interval for lifecycle event dates.'),
+      .describe(
+        'Start of the inclusive interval for instrument Gazzetta Ufficiale publication dates (court rulings and notices included); article text can change later.',
+      ),
     to: isoDateSchema
       .optional()
-      .describe('End of the inclusive interval for lifecycle event dates.'),
+      .describe(
+        'End of the inclusive interval for instrument Gazzetta Ufficiale publication dates (court rulings and notices included); article text can change later.',
+      ),
     limit: z.int().positive().default(25).describe('Maximum number of matching events to return.'),
     offset: z
       .int()
@@ -94,6 +108,12 @@ export const listVersionsTool = tool('italylaw_list_versions', {
       .describe('Maximum number of events requested for this page.'),
     offset: z.int().nonnegative().optional().describe('Starting offset used for this page.'),
     next_offset: z.int().nonnegative().optional().describe('Offset to pass to read the next page.'),
+    notices: z
+      .array(z.string().describe('One notice describing date semantics or missing event sources.'))
+      .optional()
+      .describe(
+        'Present on ready responses (including empty pages) with publication-date semantics and, when an event on the page has no linked source act, a source note. Omitted on non-ready responses.',
+      ),
   }),
   errors: [
     {
@@ -155,7 +175,7 @@ export const listVersionsTool = tool('italylaw_list_versions', {
       code: JsonRpcErrorCode.SerializationError,
       when: 'There is no unique current expression for the exact GU identity.',
       recovery:
-        'Resolve the exact publication with italylaw_lookup_citation and retry using its GU coordinates. If the export still fails, read articles with italylaw_get_provision or open the official Normattiva act link.',
+        'Read articles directly with italylaw_get_provision (pass original: true if the act is not yet in force), or open the official Normattiva act link.',
       thrownBy: 'service',
     },
     {
@@ -177,10 +197,14 @@ export const listVersionsTool = tool('italylaw_list_versions', {
     const { document } = archive;
     const matching = document.versions
       .filter(({ valid_from }) => (!from || valid_from >= from) && (!to || valid_from <= to))
-      .sort((a, b) => b.valid_from.localeCompare(a.valid_from));
-    const versions = matching.slice(offset, offset + limit);
+      .toSorted((a, b) => b.valid_from.localeCompare(a.valid_from));
+    const versions = matching
+      .slice(offset, offset + limit)
+      .map((entry) => ({ ...entry, published_on: entry.valid_from }));
     const total = matching.length;
     const next = offset + versions.length;
+    const notices = [publicationDateNotice];
+    if (versions.some((entry) => entry.sources.length === 0)) notices.push(emptySourcesNotice);
     return {
       status: 'ready' as const,
       act,
@@ -193,6 +217,7 @@ export const listVersionsTool = tool('italylaw_list_versions', {
       limit,
       offset,
       ...(next < total && { next_offset: next }),
+      notices,
     };
   },
 });

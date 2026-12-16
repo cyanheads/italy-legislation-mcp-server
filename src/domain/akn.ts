@@ -16,7 +16,12 @@ import {
 } from './akn-xml.js';
 import { type ActCoordinates, actCoordinatesSchema, isoDateSchema } from './contracts.js';
 import { markupElement, markupText } from './legal-markup.js';
-import { type LegalKind, type LegalNode, legalLabel } from './legal-text.js';
+import {
+  type LegalKind,
+  type LegalNode,
+  legalLabel,
+  splitAttachmentArticle,
+} from './legal-text.js';
 
 /** Verified work and expression metadata, with complete ordered content. */
 export interface AknDocument {
@@ -224,6 +229,101 @@ function parseIdentity(
   };
 }
 
+interface GroupTrie {
+  children?: Map<string, GroupTrie>;
+  group?: LegalNode;
+}
+
+const whitespaceChar = /\s/;
+
+function buildGroupTrie(groups: Map<string, LegalNode>): GroupTrie {
+  const root: GroupTrie = {};
+  for (const [prefix, group] of groups) {
+    let node = root;
+    for (let i = 0; i < prefix.length; i++) {
+      const ch = prefix[i] ?? '';
+      let next = node.children?.get(ch);
+      if (!next) {
+        next = {};
+        if (!node.children) node.children = new Map();
+        node.children.set(ch, next);
+      }
+      node = next;
+    }
+    node.group = group;
+  }
+  return root;
+}
+
+/**
+ * Find the longest group prefix followed by optional spaces, `-`, and at least one non-space
+ * character. Because every prefix is trimmed, `node.group` is only reached on non-space
+ * characters, so whitespace runs are scanned at most once across the label.
+ */
+function findContinuationGroup(label: string, root: GroupTrie): LegalNode | undefined {
+  let lastNonSpace = label.length - 1;
+  while (lastNonSpace >= 0 && whitespaceChar.test(label[lastNonSpace] ?? '')) lastNonSpace--;
+  if (lastNonSpace <= 0) return undefined;
+  let node: GroupTrie | undefined = root;
+  let matched: LegalNode | undefined;
+  for (let i = 0; i < lastNonSpace; i++) {
+    node = node.children?.get(label[i] ?? '');
+    if (!node) break;
+    if (!node.group) continue;
+    let j = i + 1;
+    while (j < lastNonSpace && whitespaceChar.test(label[j] ?? '')) j++;
+    if (j < lastNonSpace && label[j] === '-') matched = node.group;
+  }
+  return matched;
+}
+
+/**
+ * Group per-article `<attachment>` siblings sharing an exact prefix under one synthetic `annex`
+ * node at its first-seen position, preserving each article's original label and attaching
+ * hyphen-separated non-article continuations to their longest matching group name.
+ */
+function groupAttachments(items: (LegalNode | string)[]): (LegalNode | string)[] {
+  const groups = new Map<string, LegalNode>();
+  const itemGroups = new Map<LegalNode, LegalNode>();
+  for (const item of items) {
+    if (typeof item === 'string' || item.kind !== 'annex') continue;
+    const split = splitAttachmentArticle(item.label);
+    if (!split) continue;
+    let group = groups.get(split.prefix);
+    if (!group) {
+      group = { kind: 'annex', label: split.prefix, children: [] };
+      groups.set(split.prefix, group);
+    }
+    itemGroups.set(item, group);
+  }
+  if (groups.size === 0) return items;
+  const groupTrie = buildGroupTrie(groups);
+  const output: (LegalNode | string)[] = [];
+  const emitted = new Set<LegalNode>();
+  for (const item of items) {
+    if (typeof item === 'string' || item.kind !== 'annex') {
+      output.push(item);
+      continue;
+    }
+    const group = itemGroups.get(item);
+    if (group) {
+      if (!emitted.has(group)) {
+        emitted.add(group);
+        output.push(group);
+      }
+      group.children.push({ ...item, kind: 'article' });
+      continue;
+    }
+    const continuation = findContinuationGroup(item.label, groupTrie);
+    if (continuation) {
+      continuation.children.push(item);
+      continue;
+    }
+    output.push(item);
+  }
+  return output;
+}
+
 /** Read a single act expression with verified GU coordinates and all published content. */
 export function parseAkn(xml: string): AknDocument {
   const root = readAknXml(xml);
@@ -237,6 +337,10 @@ export function parseAkn(xml: string): AknDocument {
     workOnlyOriginal &&
     versions.length === 1 &&
     versions[0]?.valid_from === identity.identity.data_gu;
-  const tree: LegalNode = { kind: 'document', label: '', children: act.children.flatMap(project) };
+  const tree: LegalNode = {
+    kind: 'document',
+    label: '',
+    children: groupAttachments(act.children.flatMap(project)),
+  };
   return { ...identity, ...(unamended && { unamended_original: true }), tree, versions, bills };
 }

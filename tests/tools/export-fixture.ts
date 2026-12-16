@@ -1,9 +1,9 @@
 /**
- * @fileoverview A minimal stored ZIP containing an independently authored legal fixture.
+ * @fileoverview A minimal stored or raw-deflated ZIP containing an independently authored legal fixture.
  * @module tests/tools/export-fixture
  */
 import { Buffer } from 'node:buffer';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 
 const xml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0"><act>
 <meta><identification><FRBRWork><FRBRdate date="2000-01-01"/><FRBRalias name="eli" value="/eli/id/2000/01/05/000G0001/CONSOLIDATED/20240101"/></FRBRWork><FRBRExpression><FRBRdate date="2024-01-01"/></FRBRExpression></identification><publication date="2000-01-05"/>
@@ -14,27 +14,32 @@ const xml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0
 <attachments><attachment eId="att_1"><document><mainBody><article><num>Art. 1</num><p>Testo separato.</p></article></mainBody></document></attachment></attachments>
 </act></akomaNtoso>`;
 
-/** Build a single uncompressed ZIP entry with ordinary local and central directory metadata. */
+/** Build a single stored or raw-deflated ZIP entry with ordinary local and central directory metadata. */
 export function exportZip(
   filename = '2000-01-05_000G0001_VIGENZA_2024-07-13_V0.xml',
   editXml: (value: string) => string = (value) => value,
+  options?: { deflate?: boolean },
 ): Uint8Array<ArrayBuffer> {
   const name = Buffer.from(filename);
   const content = Buffer.from(editXml(xml));
+  const method = options?.deflate ? 8 : 0;
+  const payload = options?.deflate ? deflateRawSync(content, { level: 1 }) : content;
   const checksum = crc32(content);
   const local = Buffer.alloc(30);
   local.writeUInt32LE(0x04034b50, 0);
   local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(method, 8);
   local.writeUInt32LE(checksum, 14);
-  local.writeUInt32LE(content.length, 18);
+  local.writeUInt32LE(payload.length, 18);
   local.writeUInt32LE(content.length, 22);
   local.writeUInt16LE(name.length, 26);
   const directory = Buffer.alloc(46);
   directory.writeUInt32LE(0x02014b50, 0);
   directory.writeUInt16LE(20, 4);
   directory.writeUInt16LE(20, 6);
+  directory.writeUInt16LE(method, 10);
   directory.writeUInt32LE(checksum, 16);
-  directory.writeUInt32LE(content.length, 20);
+  directory.writeUInt32LE(payload.length, 20);
   directory.writeUInt32LE(content.length, 24);
   directory.writeUInt16LE(name.length, 28);
   const end = Buffer.alloc(22);
@@ -42,6 +47,6 @@ export function exportZip(
   end.writeUInt16LE(1, 8);
   end.writeUInt16LE(1, 10);
   end.writeUInt32LE(directory.length + name.length, 12);
-  end.writeUInt32LE(local.length + name.length + content.length, 16);
-  return new Uint8Array(Buffer.concat([local, name, content, directory, name, end]));
+  end.writeUInt32LE(local.length + name.length + payload.length, 16);
+  return new Uint8Array(Buffer.concat([local, name, payload, directory, name, end]));
 }

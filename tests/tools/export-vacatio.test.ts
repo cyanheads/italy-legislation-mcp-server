@@ -143,10 +143,12 @@ it('serves an act in vacatio legis on both export tools and marks it scheduled',
       {
         number: 0,
         valid_from: '2026-12-07',
+        published_on: '2026-12-07',
         event_id: 'eventRef_0',
         sources: [{ urn: 'urn:nir:stato:decreto.legislativo:2026-11-18;227' }],
       },
     ],
+    notices: [expect.stringContaining('publication date')],
   });
   // The versions call reused the validated export: one discovery search, no second export.
   expect(fetch).toHaveBeenCalledTimes(6);

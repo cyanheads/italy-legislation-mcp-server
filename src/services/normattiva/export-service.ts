@@ -11,15 +11,17 @@ import {
   serviceUnavailable,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
+import { parseCitation } from '../../domain/citations.js';
 import {
   type ActCoordinates,
   type ActRef,
+  type CitationMissReason,
   type ISODate,
   romeToday,
   SOURCE,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
-import { actCoordinatesKey } from '../../domain/reference.js';
+import { actCoordinatesKey, isCodeAnnex, resolvePrintedAnnex } from '../../domain/reference.js';
 import { cacheCurrentExport, getValidatedExport } from './current-export-cache.js';
 import { resolveAct } from './discovery-service.js';
 import { reclaimableExportJob } from './export-admission.js';
@@ -37,6 +39,7 @@ interface ExportInput {
   act?: ActRef | undefined;
   job_token?: string | undefined;
   owner?: string | undefined;
+  part?: string | undefined;
   wait_seconds: number;
 }
 
@@ -49,6 +52,7 @@ type ProviderState =
 interface Job {
   act: VerifiedActIdentity;
   active: boolean;
+  annex?: number;
   createdAt: number;
   key?: string;
   nextPollAt: number;
@@ -60,7 +64,14 @@ interface Job {
 }
 
 type ExportResult =
-  | { status: 'ready'; act: VerifiedActIdentity; archive: ExportArchive; source: typeof SOURCE }
+  | {
+      status: 'ready';
+      act: VerifiedActIdentity;
+      annex?: number;
+      archive: ExportArchive;
+      defaultPart?: string;
+      source: typeof SOURCE;
+    }
   | {
       status: 'pending';
       act: VerifiedActIdentity;
@@ -81,6 +92,7 @@ type ExportResult =
   | {
       status: 'not_found';
       found: false;
+      reason: CitationMissReason;
       candidates?: VerifiedActIdentity[];
       guidance: string;
       source: typeof SOURCE;
@@ -95,8 +107,15 @@ type ExportResult =
 const jobs = new Map<string, Job>();
 const byAct = new Map<string, Job>();
 
-function keyFor(owner: string | undefined, act: ActCoordinates): string | undefined {
-  return owner === undefined ? undefined : JSON.stringify([owner, actCoordinatesKey(act)]);
+function keyFor(
+  owner: string | undefined,
+  act: ActCoordinates,
+  annex?: number,
+): string | undefined {
+  if (owner === undefined) return undefined;
+  return annex === undefined
+    ? JSON.stringify([owner, actCoordinatesKey(act)])
+    : JSON.stringify([owner, actCoordinatesKey(act), annex]);
 }
 
 function remove(job: Job): void {
@@ -111,15 +130,20 @@ function sweep(): void {
   }
 }
 
-function makeJob(act: VerifiedActIdentity, owner: string | undefined): Job | undefined {
+function makeJob(
+  act: VerifiedActIdentity,
+  owner: string | undefined,
+  annex?: number,
+): Job | undefined {
   if (jobs.size >= maxJobs) {
     const reclaimable = reclaimableExportJob(jobs.values());
     if (!reclaimable) return undefined;
     remove(reclaimable);
   }
-  const key = keyFor(owner, act);
+  const key = keyFor(owner, act, annex);
   const job: Job = {
     act,
+    ...(annex !== undefined && { annex }),
     ...(key !== undefined && { key }),
     ...(owner !== undefined && { owner }),
     token: randomUUID(),
@@ -140,19 +164,32 @@ function expired() {
   });
 }
 
-function ready(act: VerifiedActIdentity, archive: ExportArchive): ExportResult {
-  return { status: 'ready', act, archive, source: SOURCE };
+function ready(
+  act: VerifiedActIdentity,
+  archive: ExportArchive,
+  annex?: number,
+  defaultPart?: string,
+): ExportResult {
+  return {
+    status: 'ready',
+    act,
+    ...(annex !== undefined && { annex }),
+    archive,
+    ...(defaultPart !== undefined && { defaultPart }),
+    source: SOURCE,
+  };
 }
 
-function pending(job: Job): ExportResult {
+function pending(job: Job, defaultPart?: string): ExportResult {
   return {
     status: 'pending',
     act: job.act,
     job_token: job.token,
     ...(job.percent !== undefined && { percent: job.percent }),
     retry_after_seconds: Math.max(1, Math.ceil((job.nextPollAt - Date.now()) / 1000)),
-    guidance:
-      'Resume with this job_token in italylaw_get_act or italylaw_list_versions. Add the desired part or date filters when resuming.',
+    guidance: defaultPart
+      ? `Resume with this job_token in italylaw_get_act with part "${defaultPart}", or in italylaw_list_versions.`
+      : 'Resume with this job_token in italylaw_get_act or italylaw_list_versions. Add the desired part or date filters when resuming.',
     source: SOURCE,
   };
 }
@@ -188,6 +225,7 @@ async function advance(
   hardLimit: number,
   caller: AbortSignal,
   deadline: AbortSignal,
+  defaultPart?: string,
 ): Promise<ExportResult | typeof refreshRequired> {
   const api = getNormattivaClient();
   const signal = AbortSignal.any([caller, deadline]);
@@ -228,7 +266,7 @@ async function advance(
           expressionDate: archive.document.expression_date,
         };
         cacheCurrentExport(job.act, archive, observedAt);
-        return ready(job.act, archive);
+        return ready(job.act, archive, job.annex, defaultPart);
       }
       if (phase === 'confirm') {
         job.state = { phase: 'confirm_unknown', providerToken };
@@ -253,7 +291,7 @@ async function advance(
       }
       pollUntil ??= Math.min(hardLimit, Date.now() + waitSeconds * 1000);
       const nextPoll = Math.max(Date.now(), job.nextPollAt);
-      if (nextPoll >= pollUntil) return pending(job);
+      if (nextPoll >= pollUntil) return pending(job, defaultPart);
       const wait = nextPoll - Date.now();
       if (wait > 0) await delay(wait, undefined, { signal });
       const pollSignal = AbortSignal.any([
@@ -265,7 +303,7 @@ async function advance(
         status = await api.exportStatus(providerToken, pollSignal);
       } catch (error) {
         signal.throwIfAborted();
-        if (pollSignal.aborted) return pending(job);
+        if (pollSignal.aborted) return pending(job, defaultPart);
         throw error;
       }
       if (status.status === 'ready') {
@@ -282,7 +320,7 @@ async function advance(
     throw new Error('Cannot advance a terminal export job.');
   } catch (error) {
     if (caller.aborted) throw caller.reason;
-    if (deadline.aborted && 'providerToken' in job.state) return pending(job);
+    if (deadline.aborted && 'providerToken' in job.state) return pending(job, defaultPart);
     if (
       error instanceof McpError &&
       error.data?.retryable === true &&
@@ -324,14 +362,19 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
   sweep();
   let act: VerifiedActIdentity;
   let job: Job | undefined;
+  let annex: number | undefined;
+  let defaultPart: string | undefined;
   if (input.job_token) {
     job = jobs.get(input.job_token);
     if (!job || (job.owner !== undefined && job.owner !== input.owner)) throw expired();
     act = job.act;
+    annex = job.annex;
     if (job.active) return busy(act, job);
   } else {
     if (!input.act)
       throw validationError('Pass one act or job_token.', { reason: 'invalid_selection' });
+    // Read raw annex/printedAnnex directly because resolveAct() omits bare alias annexes and already shifts provision.annex.
+    const parsed = parseCitation(input.act);
     const found = await resolveAct(input.act, signal);
     if (found.status === 'ambiguous')
       return {
@@ -344,6 +387,7 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
       return {
         status: 'not_found',
         found: false,
+        reason: found.reason,
         ...(found.candidates && { candidates: found.candidates }),
         guidance: found.guidance,
         source: SOURCE,
@@ -357,6 +401,21 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
       );
     }
     act = found.act;
+    if (
+      (parsed.kind === 'citation' || parsed.kind === 'coordinates') &&
+      parsed.annex !== undefined
+    ) {
+      const printed = parsed.printedAnnex === true;
+      const { annex: resolvedAnnex, shifted } = resolvePrintedAnnex(act, parsed.annex, printed);
+      if (resolvedAnnex !== undefined && (!printed || shifted) && isCodeAnnex(act, resolvedAnnex)) {
+        annex = resolvedAnnex;
+      }
+    }
+    if (found.provision && input.part === undefined) {
+      defaultPart = found.provision.suffix
+        ? `art. ${found.provision.article}-${found.provision.suffix}`
+        : `art. ${found.provision.article}`;
+    }
   }
   if (job) job.validating++;
   let reusable: ExportArchive | undefined;
@@ -372,20 +431,29 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
       throw expired();
     }
   }
-  if (reusable) return ready(act, reusable);
+  if (reusable) return ready(act, reusable, annex, defaultPart);
 
   const owner = job ? job.owner : input.owner;
-  const key = keyFor(owner, act);
+  const key = keyFor(owner, act, annex);
   if (!job && key !== undefined) job = byAct.get(key);
   if (job?.state.phase === 'ready') {
     remove(job);
     job = undefined;
   }
-  job ??= makeJob(act, owner);
+  job ??= makeJob(act, owner, annex);
   if (!job) return busy(act);
-  const first = await advance(job, input.wait_seconds, today, hardLimit, caller, deadline);
+  const first = await advance(
+    job,
+    input.wait_seconds,
+    today,
+    hardLimit,
+    caller,
+    deadline,
+    defaultPart,
+  );
   if (first !== refreshRequired) return first;
-  const replacement = (key !== undefined ? byAct.get(key) : undefined) ?? makeJob(act, owner);
+  const replacement =
+    (key !== undefined ? byAct.get(key) : undefined) ?? makeJob(act, owner, annex);
   if (!replacement) return busy(act);
   const refreshed = await advance(
     replacement,
@@ -394,6 +462,7 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
     hardLimit,
     caller,
     deadline,
+    defaultPart,
   );
   if (refreshed !== refreshRequired) return refreshed;
   throw serviceUnavailable('Normattiva returned an export from an earlier extraction day.', {

@@ -52,7 +52,7 @@ export const getActTool = tool('italylaw_get_act', {
       .min(1)
       .optional()
       .describe(
-        'Exact outline path or unambiguous Italian section, article, preamble, or annex label. Omit to outline the act.',
+        'Exact outline path or unambiguous Italian section, article, preamble, or annex label. Defaults to the article embedded in act when present (comma and letter are not narrowed). When act names a verified code annex, article selectors scope to that code rather than the approving decree. Omit to outline the act.',
       ),
     outline: z
       .boolean()
@@ -85,7 +85,9 @@ export const getActTool = tool('italylaw_get_act', {
     candidate_paths: z
       .array(z.string())
       .optional()
-      .describe('Exact outline paths for an ambiguous part selector.'),
+      .describe(
+        'Exact outline paths for an ambiguous part selector, or near-matching attachment articles and annex labels on part_not_found.',
+      ),
     outline: z
       .array(outlineNode)
       .optional()
@@ -163,7 +165,7 @@ export const getActTool = tool('italylaw_get_act', {
       code: JsonRpcErrorCode.SerializationError,
       when: 'There is no unique current expression for the exact GU identity.',
       recovery:
-        'Resolve the exact publication with italylaw_lookup_citation and retry using its GU coordinates. If the export still fails, read articles with italylaw_get_provision or open the official Normattiva act link.',
+        'Read articles directly with italylaw_get_provision (pass original: true if the act is not yet in force), or open the official Normattiva act link.',
       thrownBy: 'service',
     },
     {
@@ -178,7 +180,7 @@ export const getActTool = tool('italylaw_get_act', {
   async handler(input, ctx) {
     const result = await getExport({ ...input, owner: exportOwner(ctx.auth) }, ctx.signal);
     if (result.status !== 'ready') return result;
-    const { act, archive, source } = result;
+    const { act, annex, archive, defaultPart, source } = result;
     const { document } = archive;
     const ready = {
       status: 'ready' as const,
@@ -187,17 +189,25 @@ export const getActTool = tool('italylaw_get_act', {
       ...exportDates(archive),
       version_count: document.versions.length,
     };
-    if (!input.part)
+    const requestedPart = input.part ?? defaultPart;
+    if (!requestedPart)
       return { ...ready, outline: outlineLegalText(document.tree, undefined, input.depth) };
-    const selected = selectPart(document.tree, input.part);
+    const selected = selectPart(
+      document.tree,
+      requestedPart,
+      annex === undefined ? undefined : { annex },
+    );
     if ('candidate_paths' in selected) {
       return {
         status: 'part_not_found' as const,
         act,
         source,
-        requested_part: input.part,
+        requested_part: requestedPart,
         ...(selected.candidate_paths.length > 0 && { candidate_paths: selected.candidate_paths }),
-        guidance: 'Pass an exact path from the outline. Omit part to view the full outline.',
+        guidance:
+          input.part === undefined && defaultPart !== undefined
+            ? 'Pass an exact path from the outline. To view the full outline, repeat with the act without the embedded article and omit part.'
+            : 'Pass an exact path from the outline. Omit part to view the full outline.',
       };
     }
     if (input.outline)

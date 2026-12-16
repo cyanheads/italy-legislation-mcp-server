@@ -11,7 +11,7 @@ import { type AknDocument, parseAkn } from '../../domain/akn.js';
 import { type ActCoordinates, isoDateSchema } from '../../domain/contracts.js';
 import { unsafeExport } from './normattiva-transport.js';
 
-const maxXmlBytes = 16 * 1024 * 1024;
+const maxXmlBytes = 32 * 1024 * 1024;
 const maxEntries = 4096;
 const entryPattern =
   /(?:^|\/)(\d{4}-\d{2}-\d{2})_([a-z\d]+)_VIGENZA_(\d{4}-\d{2}-\d{2})_V\d+\.xml$/i;

@@ -7,6 +7,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { AuthContext } from '@cyanheads/mcp-ts-core/utils';
 import {
   actRefSchema,
+  citationMissReasonSchema,
   isoDateSchema,
   sourceSchema,
   verifiedActIdentitySchema,
@@ -26,7 +27,7 @@ export const exportInputFields = {
   act: actRefSchema
     .optional()
     .describe(
-      'Italian citation, URN:NIR, ELI, Normattiva URL, or exact Gazzetta Ufficiale coordinates. Mutually exclusive with job_token.',
+      'Italian citation, URN:NIR, ELI, Normattiva or Gazzetta Ufficiale URL, or exact Gazzetta Ufficiale coordinates. Mutually exclusive with job_token.',
     ),
   job_token: z
     .string()
@@ -58,6 +59,9 @@ export const exportOutputFields = {
       'Distinct publication identities when the act reference is ambiguous or cites a different act type.',
     ),
   found: z.literal(false).optional().describe('The act could not be found.'),
+  reason: citationMissReasonSchema
+    .optional()
+    .describe('Lookup miss reason when status is not_found.'),
   job_token: z
     .string()
     .optional()

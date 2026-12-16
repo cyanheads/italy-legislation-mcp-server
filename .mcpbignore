@@ -6,7 +6,7 @@
 /.env*
 /.mcpregistry_*
 /.DS_Store
-/.tsbuildinfo
+/.tsbuildinfo*
 /dist/*.mcpb
 /CHANGELOG.md
 /server.json

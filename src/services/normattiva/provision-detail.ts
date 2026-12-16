@@ -1,13 +1,22 @@
 /** @fileoverview Obtain and cache verified article detail independently of comma selection. */
 
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
-import { isAttachmentIndex, parseArticleHtml } from '../../domain/article-html.js';
+import {
+  isAttachmentIndex,
+  isNoArticleHtmlError,
+  parseArticleHtml,
+  unarticledAnnexLabel,
+} from '../../domain/article-html.js';
 import {
   type ActCoordinates,
   type DateSelection,
   type ISODate,
   isoDateSchema,
+  type ParsedArticleNumber,
+  type ParsedArticleSuffix,
   type ProvisionAddress,
+  parseArticleNumber,
+  parseArticleSuffix,
   type VerifiedActIdentity,
 } from '../../domain/contracts.js';
 import {
@@ -42,18 +51,22 @@ interface Validity {
   valid_to?: ISODate | null;
 }
 
-interface Article {
+/** Verified article or unarticled annex detail cached independently of comma selection. */
+export interface Article {
   /** Length of the source HTML, which bounds the cache. */
   characters: number;
   possiblyPartial: boolean;
   status: 'article';
   tree: LegalNode;
+  unarticledAnnex?: { label: string };
   validity: Validity;
 }
 
-type ArticleRead =
+/** Result of reading one article-level address for a verified act and version. */
+export type ArticleRead =
   | Article
-  | { status: 'article_absent' | 'attachment_index' | 'unsupported_address' }
+  | { status: 'article_absent'; ownPublication: boolean }
+  | { status: 'attachment_index' | 'unsupported_address' }
   | { status: 'not_yet_in_force' | 'not_yet_readable'; valid_from: ISODate }
   | { status: 'unverified_fragment' }
   | { status: 'upstream_refused'; retry_after_seconds?: number }
@@ -118,14 +131,105 @@ function invalidArticle(message: string) {
   return serializationError(message, { reason: 'unexpected_upstream_response' });
 }
 
+const absenceMarker = /^NON ANCORA ESISTENTE O VIGENTE[.!]?$/i;
+const printedAnnexPattern = /^allegato\s+(\d+)(?:\.|\s|$)/i;
+const maxInt32 = 2_147_483_647;
+const maxDecimal = 214_748_363; // Keeps 10 * (decimal + 1) <= 2_147_483_647.
+
 function hasAbsenceMarker(node: LegalNode): boolean {
   if (!node.children.every((child) => typeof child === 'string')) return false;
   const [first, second, extra] = node.children.join('').trim().split('\n', 3);
   if (first === undefined || extra !== undefined) return false;
-  const marker = /^NON ANCORA ESISTENTE O VIGENTE[.!]?$/i;
-  if (second === undefined) return marker.test(first);
+  if (second === undefined) return absenceMarker.test(first);
   return (
-    legalLabel('article', first) === legalLabel('article', node.label) && marker.test(second.trim())
+    legalLabel('article', first) === legalLabel('article', node.label) &&
+    absenceMarker.test(second.trim())
+  );
+}
+
+function hasUnarticledAbsenceMarker(tree: LegalNode, annexLabel: string): boolean {
+  const lines: string[] = [];
+  for (const child of tree.children) {
+    const parts =
+      typeof child === 'string'
+        ? [child]
+        : child.kind === 'annex' && child.children.every((part) => typeof part === 'string')
+          ? child.children
+          : undefined;
+    if (!parts) return false;
+    for (const part of parts) {
+      for (const raw of part.split('\n')) {
+        const line = raw.trim();
+        if (line) lines.push(line);
+        if (lines.length > 2) return false;
+      }
+    }
+  }
+  const [first, second] = lines;
+  if (!first) return false;
+  return second === undefined
+    ? absenceMarker.test(first)
+    : first === annexLabel && absenceMarker.test(second);
+}
+
+function hasArticleNode(node: LegalNode): boolean {
+  return node.children.some(
+    (child) => typeof child !== 'string' && (child.kind === 'article' || hasArticleNode(child)),
+  );
+}
+
+function printedAnnexNumbers(node: LegalNode): number[] {
+  const numbers: number[] = [];
+  for (const child of node.children) {
+    if (typeof child === 'string') continue;
+    if (child.kind === 'annex') {
+      const match = printedAnnexPattern.exec(child.label)?.[1];
+      if (match) numbers.push(Number(match));
+    } else {
+      numbers.push(...printedAnnexNumbers(child));
+    }
+  }
+  return numbers;
+}
+
+function classifyZeroStart(
+  detail: NormattivaDetailAct,
+  hasMarker: boolean,
+  route: 'coordinates' | 'urn',
+  selection: DateSelection,
+  today: ISODate,
+): ArticleRead {
+  const end = compactDate(detail.articoloDataFineVigenza);
+  if (selection.kind === 'date' && end && hasMarker) {
+    const scheduled = end >= today && end < '9999-12-31';
+    if (selection.as_of <= end) {
+      return scheduled
+        ? { status: 'not_yet_in_force', valid_from: nextIsoDate(end) }
+        : { status: 'article_absent', ownPublication: true };
+    }
+    // The coordinates route ignores the requested date, so it serves no text until entry into force.
+    if (route === 'coordinates' && scheduled) {
+      return { status: 'not_yet_readable', valid_from: nextIsoDate(end) };
+    }
+  }
+  throw invalidArticle('Normattiva returned an unrecognized article absence placeholder.');
+}
+
+function coversDate(
+  validity: Validity,
+  route: 'coordinates' | 'urn',
+  selection: DateSelection,
+  today: ISODate,
+  possiblyPartial: boolean,
+): boolean {
+  if (selection.kind !== 'date') return true;
+  const { valid_from, valid_to } = validity;
+  return !(
+    (valid_from && selection.as_of < valid_from) ||
+    (valid_to && selection.as_of > valid_to) ||
+    // The current form stands for another date only through its validity.
+    (((route === 'coordinates' && selection.as_of !== today) || possiblyPartial) &&
+      (!valid_from || valid_to === undefined))
   );
 }
 
@@ -219,35 +323,48 @@ function coordinatesRequest(
   act: ActCoordinates,
   address: ProvisionAddress,
   selection: DateSelection,
+  parsedArticle: ParsedArticleNumber | undefined,
+  parsedSuffix: ParsedArticleSuffix | undefined,
 ): NormattivaCoordinatesRequest | undefined {
-  const article = Number(address.article);
+  if (!parsedArticle || parsedArticle.base.startsWith('0')) return undefined;
+  const article = Number(parsedArticle.base);
+  if (!Number.isSafeInteger(article) || article < 1 || article > maxInt32) return undefined;
   if (
-    selection.kind !== 'date' ||
-    address.annex ||
-    address.article.startsWith('0') ||
-    (address.suffix && address.suffix !== 'bis') ||
-    !Number.isSafeInteger(article) ||
-    article < 1 ||
-    article > 2_147_483_647
-  )
+    address.annex !== undefined &&
+    (!Number.isSafeInteger(address.annex) || address.annex < 1 || address.annex > maxInt32)
+  ) {
     return undefined;
+  }
+  if (address.suffix !== undefined && !parsedSuffix) return undefined;
+  if (parsedArticle.decimal !== undefined && parsedSuffix !== undefined) return undefined;
+  const decimal = parsedArticle.decimal ?? parsedSuffix?.decimal;
+  if (decimal !== undefined && (!Number.isSafeInteger(decimal) || decimal > maxDecimal)) {
+    return undefined;
+  }
   return {
     dataGU: act.data_gu,
     codiceRedazionale: act.codice_redazionale,
     idArticolo: article,
-    sottoArticolo: address.suffix === 'bis' ? 2 : 1,
-    sottoArticolo1: 0,
-    dataVigenza: selection.as_of,
+    sottoArticolo: parsedSuffix?.ordinal ?? 1,
+    sottoArticolo1: decimal === undefined ? 0 : 10 * (decimal + 1),
+    ...(address.annex !== undefined && { flagTipoArticolo: address.annex }),
+    ...(selection.kind === 'original'
+      ? { tipoDettaglio: 'originario' as const }
+      : { dataVigenza: selection.as_of }),
   };
 }
 
-/** An official reference retains the exact article and original or dated selector. */
+/** An official reference retains the exact article and original or dated selector, or the act link for bare decimals. */
 export function provisionUrl(
   act: VerifiedActIdentity,
   address: ProvisionAddress,
   date: DateSelection,
 ): string | undefined {
-  return act.urn && normattivaUrnUrl(articleUrn(act.urn, address, date));
+  if (!act.urn) return undefined;
+  if (parseArticleNumber(address.article)?.decimal !== undefined) {
+    return normattivaUrnUrl(act.urn);
+  }
+  return normattivaUrnUrl(articleUrn(act.urn, address, date));
 }
 
 /** What every article read of one provision call shares. */
@@ -264,13 +381,16 @@ interface ReadContext {
  * Read articles of one act at one version, each at its uniquely verified address and with only its
  * evidenced validity.
  *
- * The API has two article routes. Publication coordinates always return the current form, for the
- * addresses they can express. An act-level URN takes a date or the original version, but the route
+ * The API has two article routes. Publication coordinates return the current form (or the original
+ * text with `tipoDettaglio: 'originario'`) for the addresses they can express, including annexes,
+ * suffixed ordinals, and decimals. An act-level URN takes a date or `@originale`, but the route
  * resets connections for minutes at a time, and its answers rarely name the publication, which then
- * takes a search to verify. So today's reads go by coordinates and the rest by URN. Each route
- * stands in for the other: a refused URN read still answers when the current form was already in
- * force on the requested date, and once a reset ends a read of today's form, the call's later reads
- * go by URN, which refuses an article alone instead of failing the call.
+ * takes a search to verify. So today's reads and acts without an article-API URN go by coordinates,
+ * and dated or original reads go by URN. Bare decimals stay strictly on coordinates because the URN
+ * endpoint silently returns the base article. Each route otherwise stands in for the other: a
+ * refused URN read or an unconfirmed annex URN miss tries coordinates once, and once a reset ends a
+ * read of today's form, the call's later reads go by URN, which refuses an article alone instead of
+ * failing the call.
  */
 export function createArticleReader(
   act: VerifiedActIdentity,
@@ -295,7 +415,8 @@ export function createArticleReader(
   const ttlMs = selection.kind === 'date' && selection.as_of >= today ? 120_000 : 3_600_000;
   let currentFormFailed = false;
 
-  const readCurrentForm = async (
+  /** Read the current or original (`tipoDettaglio: 'originario'`) form at exact GU coordinates. */
+  const readByCoordinates = async (
     address: ProvisionAddress,
     request: NormattivaCoordinatesRequest,
   ) =>
@@ -306,17 +427,13 @@ export function createArticleReader(
       context,
     );
 
-  /** Answer a refused dated read, or nothing. One failure ends the attempts, so an outage stays cheap. */
-  const recoverRefusal = async (
+  /** Answer a refused URN read or unconfirmed annex miss from coordinates. One failure ends attempts so an outage stays cheap. */
+  const tryCoordinates = async (
     address: ProvisionAddress,
-    request: NormattivaCoordinatesRequest | undefined,
+    request: NormattivaCoordinatesRequest,
   ): Promise<ArticleRead | undefined> => {
-    if (!request || currentFormFailed) return undefined;
     try {
-      const current = await readCurrentForm(address, request);
-      return current.status === 'article' || current.status === 'not_yet_in_force'
-        ? current
-        : undefined;
+      return await readByCoordinates(address, request);
     } catch {
       signal.throwIfAborted();
       currentFormFailed = true;
@@ -325,33 +442,51 @@ export function createArticleReader(
   };
 
   return async (address) => {
+    const parsedArticle = parseArticleNumber(address.article);
+    const parsedSuffix =
+      address.suffix === undefined ? undefined : parseArticleSuffix(address.suffix);
+    const suffixKey = parsedSuffix
+      ? `${parsedSuffix.ordinal}${parsedSuffix.suffix.slice(parsedSuffix.base.length)}`
+      : address.suffix;
     const key = JSON.stringify([
       actCoordinatesKey(act),
       address.annex,
       address.article,
-      address.suffix,
+      suffixKey,
       selection,
     ]);
     const cached = readCache(key);
     if (cached) return cached;
-    const request = coordinatesRequest(act, address, selection);
+    const bareDecimal = parsedArticle?.decimal !== undefined;
+    const request = coordinatesRequest(act, address, selection, parsedArticle, parsedSuffix);
     let read: ArticleRead | undefined;
-    if (request && !apiUrn) {
-      read = await readCurrentForm(address, request);
+    if (request && (bareDecimal || !apiUrn)) {
+      read = await readByCoordinates(address, request);
     } else if (request && isCurrent && !currentFormFailed) {
       try {
-        read = await readCurrentForm(address, request);
+        read = await readByCoordinates(address, request);
       } catch (error) {
         if (!endedInReset(error)) throw error;
         currentFormFailed = true;
       }
     }
-    if (!read && apiUrn) {
+    if (!read && apiUrn && !bareDecimal) {
       const urn = articleUrn(apiUrn, address, selection);
       const result = await client.detailUrn({ urn }, signal, { verifiedArticle: true });
       read = await interpretDetail(result, address, 'urn', context);
-      if (read.status === 'upstream_refused') {
-        read = (await recoverRefusal(address, request)) ?? read;
+      if (request && !currentFormFailed) {
+        if (read.status === 'upstream_refused') {
+          const recovered = await tryCoordinates(address, request);
+          if (recovered?.status === 'article' || recovered?.status === 'not_yet_in_force') {
+            read = recovered;
+          }
+        } else if (
+          read.status === 'article_absent' &&
+          !read.ownPublication &&
+          address.annex !== undefined
+        ) {
+          read = (await tryCoordinates(address, request)) ?? read;
+        }
       }
     }
     if (!read) return { status: 'unsupported_address' };
@@ -378,7 +513,14 @@ async function interpretDetail(
     };
   }
   if (result.status === 'not_found') {
-    if (result.reason === 'article_absent') return { status: 'article_absent' };
+    if (result.reason === 'article_absent') {
+      const sameCode =
+        result.codiceRedazionale !== undefined &&
+        result.codiceRedazionale.toUpperCase() === act.codice_redazionale.toUpperCase();
+      const ownPublication =
+        route === 'urn' ? sameCode : result.codiceRedazionale === undefined || sameCode;
+      return { status: 'article_absent', ownPublication };
+    }
     throw invalidArticle(
       'Normattiva did not recognize the verified publication when reading its article.',
     );
@@ -441,7 +583,13 @@ async function interpretDetail(
     }
   }
   if (!detail.articoloHtml?.trim()) return { status: 'unsupported_address' };
-  const tree = parseArticleHtml(detail.articoloHtml);
+  let tree: LegalNode;
+  try {
+    tree = parseArticleHtml(detail.articoloHtml);
+  } catch (error) {
+    if (isNoArticleHtmlError(error)) return { status: 'unsupported_address' };
+    throw error;
+  }
   if (address.annex !== undefined && isAttachmentIndex(tree)) {
     const { valid_from, valid_to } = validityOf(detail);
     if (
@@ -451,6 +599,37 @@ async function interpretDetail(
       throw invalidArticle('Normattiva HTML does not identify the requested article.');
     }
     return { status: 'attachment_index' };
+  }
+  if (!hasArticleNode(tree)) {
+    const { annex } = address;
+    if (annex !== undefined && printedAnnexNumbers(tree).some((printed) => printed > annex)) {
+      throw invalidArticle('Normattiva HTML does not identify the requested article.');
+    }
+    const annexLabel = unarticledAnnexLabel(tree);
+    if (!annexLabel || annex === undefined || address.article !== '1') {
+      return { status: 'unsupported_address' };
+    }
+    if (detail.articoloDataInizioVigenza === '0') {
+      return classifyZeroStart(
+        detail,
+        hasUnarticledAbsenceMarker(tree, annexLabel),
+        route,
+        selection,
+        today,
+      );
+    }
+    const validity = validityOf(detail);
+    if (!coversDate(validity, route, selection, today, false)) {
+      return { status: 'unsupported_address' };
+    }
+    return {
+      status: 'article',
+      tree,
+      validity,
+      possiblyPartial: false,
+      characters: detail.articoloHtml.length,
+      unarticledAnnex: { label: annexLabel },
+    };
   }
   const selector = {
     article: address.article,
@@ -462,34 +641,12 @@ async function interpretDetail(
     throw invalidArticle('Normattiva HTML does not identify the requested article.');
   }
   if (detail.articoloDataInizioVigenza === '0') {
-    const end = compactDate(detail.articoloDataFineVigenza);
-    if (selection.kind === 'date' && end && hasAbsenceMarker(selected.node)) {
-      const scheduled = end >= today && end < '9999-12-31';
-      if (selection.as_of <= end) {
-        return scheduled
-          ? { status: 'not_yet_in_force', valid_from: nextIsoDate(end) }
-          : { status: 'article_absent' };
-      }
-      // The coordinates route ignores the requested date, so it serves no text until entry into force.
-      if (route === 'coordinates' && scheduled) {
-        return { status: 'not_yet_readable', valid_from: nextIsoDate(end) };
-      }
-    }
-    throw invalidArticle('Normattiva returned an unrecognized article absence placeholder.');
+    return classifyZeroStart(detail, hasAbsenceMarker(selected.node), route, selection, today);
   }
   const possiblyPartial = mayBeFirstArticleFragment(selected.node);
   const validity = validityOf(detail);
-  if (selection.kind === 'date') {
-    const { valid_from, valid_to } = validity;
-    if (
-      (valid_from && selection.as_of < valid_from) ||
-      (valid_to && selection.as_of > valid_to) ||
-      // The current form stands for another date only through its validity.
-      (((route === 'coordinates' && selection.as_of !== today) || possiblyPartial) &&
-        (!valid_from || valid_to === undefined))
-    ) {
-      return { status: possiblyPartial ? 'unverified_fragment' : 'unsupported_address' };
-    }
+  if (!coversDate(validity, route, selection, today, possiblyPartial)) {
+    return { status: possiblyPartial ? 'unverified_fragment' : 'unsupported_address' };
   }
   return {
     status: 'article',

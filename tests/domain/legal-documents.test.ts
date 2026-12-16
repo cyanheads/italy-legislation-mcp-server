@@ -4,15 +4,23 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parseAkn } from '@/domain/akn.js';
-import { parseArticleHtml } from '@/domain/article-html.js';
+import {
+  isAttachmentIndex,
+  isNoArticleHtmlError,
+  parseArticleHtml,
+  unarticledAnnexLabel,
+} from '@/domain/article-html.js';
 import { markupElement } from '@/domain/legal-markup.js';
 import {
   type LegalNode,
+  legalLabel,
   outlineCommi,
   outlineLegalText,
+  printedAnnexNumber,
   renderLegalText,
   selectPart,
   selectProvision,
+  splitAttachmentArticle,
 } from '@/domain/legal-text.js';
 import { ACT_TYPES } from '@/domain/reference.js';
 import { readFixture } from '../helpers/fixtures.js';
@@ -356,27 +364,290 @@ describe('Akoma Ntoso', () => {
       </attachments>`,
     );
     const parsed = parseAkn(annexCasesXml);
-    const annexLabels = outlineLegalText(parsed.tree, undefined, 1)
-      .filter((node) => node.kind === 'annex')
-      .map((node) => node.label);
-    expect(annexLabels).toEqual([
+    const annexOutline = outlineLegalText(parsed.tree, undefined, 2).filter(
+      (node) => node.kind === 'annex',
+    );
+    expect(annexOutline.map((node) => node.label)).toEqual([
       'Allegato 1',
       'Allegato II',
-      'Allegato I.1-art. 1',
+      'Allegato I.1',
       'Allegati - Indice allegati',
       'Allegato',
       'Allegato III',
       'Allegato A',
     ]);
+    expect(annexOutline[2]).toEqual({
+      kind: 'annex',
+      label: 'Allegato I.1',
+      path: 'Allegato I.1',
+      first_article: 'Allegato I.1-art. 1',
+      last_article: 'Allegato I.1-art. 1',
+      children: [
+        {
+          kind: 'article',
+          label: 'Allegato I.1-art. 1',
+          path: 'Allegato I.1 / Allegato I.1-art. 1',
+        },
+      ],
+    });
     const annex1Art1 = selectProvision(parsed.tree, { article: '1', annex: 1 });
     expect(annex1Art1.status === 'found' && renderLegalText(annex1Art1.node)).toBe(
       'Art. 1\n\nAllegato uno.',
     );
   });
+
+  it('groups per-article attachments across all seven separators, merges non-contiguous prefixes, and attaches longest-prefix hyphen continuations', () => {
+    const groupedXml = xml
+      .replace(
+        /<body>.*<\/body>/s,
+        '<body><article><num>Art. 1.</num><p>Decreto 1.</p></article><article><num>Art. 2.</num><p>Decreto 2.</p></article></body>',
+      )
+      .replace(
+        /<attachments>.*<\/attachments>/s,
+        `<attachments>
+          <attachment><doc name="Indice generale"><mainBody><p>Indice.</p></mainBody></doc></attachment>
+          <attachment><doc name="Regolamento-art. 1"><mainBody><p>Uno.</p></mainBody></doc></attachment>
+          <attachment><doc name="Altro - art. 1"><mainBody><p>Altro.</p></mainBody></doc></attachment>
+          <attachment><doc name="Regolamento-art.194-quater"><mainBody><p>Quater.</p></mainBody></doc></attachment>
+          <attachment><doc name="Regolamento- art. 2"><mainBody><p>Due.</p></mainBody></doc></attachment>
+          <attachment><doc name="Regolamento art. 3"><mainBody><p>Tre.</p></mainBody></doc></attachment>
+          <attachment><doc name="Regolamento -art. 4"><mainBody><p>Quattro.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato I.4-art 1"><mainBody><p>I4-1.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato I.4-art 2"><mainBody><p>I4-2.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato I.4-Tabella A"><mainBody><p>Tabella.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte I"><mainBody><p>Non articolo.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato II.2"><mainBody><p>Senza articoli.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato II.2-Allegato II.2 bis art. 1"><mainBody><p>Bis 1.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato II.2-Allegato II.2 bis Tabella A"><mainBody><p>Spazio solo.</p></mainBody></doc></attachment>
+          <attachment><doc name="Base-art. 1"><mainBody><p>Base.</p></mainBody></doc></attachment>
+          <attachment><doc name="Base-Sub-art. 1"><mainBody><p>Sub.</p></mainBody></doc></attachment>
+          <attachment><doc name="Base-Sub - Appendice"><mainBody><p>App.</p></mainBody></doc></attachment>
+          <attachment><doc name="Duplicato - art. 33"><mainBody><p>Prima 33.</p></mainBody></doc></attachment>
+          <attachment><doc name="Duplicato - art. 33"><mainBody><p>Seconda 33.</p></mainBody></doc></attachment>
+          <attachment><doc name="Pre-Tabella"><mainBody><p>Prima.</p></mainBody></doc></attachment>
+          <attachment><doc name="Pre-art. 1"><mainBody><p>Pre 1.</p></mainBody></doc></attachment>
+          <attachment><doc name="CODICE CIVILE-art. 314"><mainBody><p>314.</p></mainBody></doc></attachment>
+          <attachment><doc name="CODICE CIVILE-art. 314/2"><mainBody><p>314/2.</p></mainBody></doc></attachment>
+        </attachments>`,
+      );
+    const { tree } = parseAkn(groupedXml);
+    const top = outlineLegalText(tree, undefined, 1);
+    const annexes = top.filter((node) => node.kind === 'annex');
+    expect(annexes.map((node) => node.label)).toEqual([
+      'Indice generale',
+      'Regolamento',
+      'Altro',
+      'Allegato I.4',
+      'Parte I',
+      'Allegato II.2',
+      'Allegato II.2-Allegato II.2 bis',
+      'Allegato II.2-Allegato II.2 bis Tabella A',
+      'Base',
+      'Base-Sub',
+      'Duplicato',
+      'Pre',
+      'CODICE CIVILE',
+    ]);
+    expect(annexes[1]).toMatchObject({
+      label: 'Regolamento',
+      children_omitted: 5,
+      first_article: 'Regolamento-art. 1',
+      last_article: 'Regolamento -art. 4',
+    });
+    expect(annexes[3]).toEqual({
+      kind: 'annex',
+      label: 'Allegato I.4',
+      path: 'Allegato I.4',
+      first_article: 'Allegato I.4-art 1',
+      last_article: 'Allegato I.4-art 2',
+      children_omitted: 3,
+    });
+    const i4 = outlineLegalText(tree, 'Allegato I.4', 2)[0]?.children;
+    expect(i4).toEqual([
+      { kind: 'article', label: 'Allegato I.4-art 1', path: 'Allegato I.4 / Allegato I.4-art 1' },
+      { kind: 'article', label: 'Allegato I.4-art 2', path: 'Allegato I.4 / Allegato I.4-art 2' },
+      {
+        kind: 'annex',
+        label: 'Allegato I.4-Tabella A',
+        path: 'Allegato I.4 / Allegato I.4-Tabella A',
+      },
+    ]);
+    expect(outlineLegalText(tree, 'Base', 2)[0]?.children?.map((c) => c.label)).toEqual([
+      'Base-art. 1',
+    ]);
+    expect(outlineLegalText(tree, 'Base-Sub', 2)[0]?.children?.map((c) => c.label)).toEqual([
+      'Base-Sub-art. 1',
+      'Base-Sub - Appendice',
+    ]);
+    expect(outlineLegalText(tree, 'Duplicato', 2)[0]?.children?.map((c) => c.path)).toEqual([
+      'Duplicato / Duplicato - art. 33 [1]',
+      'Duplicato / Duplicato - art. 33 [2]',
+    ]);
+    expect(outlineLegalText(tree, 'Pre', 2)[0]?.children?.map((c) => c.label)).toEqual([
+      'Pre-Tabella',
+      'Pre-art. 1',
+    ]);
+    expect(selectPart(tree, 'CODICE CIVILE / CODICE CIVILE-art. 314')).toMatchObject({
+      path: 'CODICE CIVILE / CODICE CIVILE-art. 314',
+    });
+    expect(selectPart(tree, 'CODICE CIVILE-art. 314')).toMatchObject({
+      path: 'CODICE CIVILE / CODICE CIVILE-art. 314',
+    });
+    expect(selectPart(tree, 'art. 1')).toMatchObject({ path: 'Art. 1.' });
+    // Slash-numbered 314/2 must not collide with bare 314.
+    expect(selectProvision(tree, { article: '314', annex: 13 }, { codeAnnex: true })).toMatchObject(
+      {
+        status: 'found',
+        node: { label: 'CODICE CIVILE-art. 314' },
+      },
+    );
+    expect(
+      selectProvision(tree, { article: '314', annex: 13, comma: '1' }, { codeAnnex: true }),
+    ).toEqual({ status: 'unsupported_address' });
+  });
+
+  it('scopes selectPart to a verified code annex, normalizes suffixes and Allegato prefixes, and returns near-match candidates on miss', () => {
+    const codeXml = xml
+      .replace(
+        /<body>.*<\/body>/s,
+        '<body><article><num>Art. 1.</num><p>Decreto 1.</p></article><article><num>Art. 2.</num><p>Decreto 2.</p></article></body>',
+      )
+      .replace(
+        /<attachments>.*<\/attachments>/s,
+        `<attachments>
+          <attachment><doc name="Indice generale"><mainBody><p>Indice.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1 Codice del processo amministrativo-art. 1"><mainBody><p>Codice 1.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1 Codice del processo amministrativo-art. 518 undevicies"><mainBody><p>518.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1 Codice del processo amministrativo-art. 416 bis.1"><mainBody><p>416.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1 Codice del processo amministrativo-art.194-quater"><mainBody><p>194.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 10"><mainBody><p>Dieci.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1-bis"><mainBody><p>Uno bis.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato 1.1"><mainBody><p>Uno punto uno.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegato II septies"><mainBody><p>Septies.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte II - Allegato I"><mainBody><p>P2.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte II - Allegato I bis"><mainBody><p>P2 bis.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte IV - Allegato I"><mainBody><p>P4.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte V - Allegato I"><mainBody><p>P5.</p></mainBody></doc></attachment>
+          <attachment><doc name="Parte V Bis - Allegato I"><mainBody><p>P5 bis.</p></mainBody></doc></attachment>
+          <attachment><doc name="Allegati - Allegato I.01 art. 1"><mainBody><p>I01.</p></mainBody></doc></attachment>
+        </attachments>`,
+      );
+    const { tree } = parseAkn(codeXml);
+    const scoped = (selector: string, annex?: number) =>
+      selectPart(tree, selector, annex === undefined ? undefined : { annex });
+
+    expect(scoped('art. 1', 2)).toMatchObject({
+      path: 'Allegato 1 Codice del processo amministrativo / Allegato 1 Codice del processo amministrativo-art. 1',
+    });
+    // Exact outline path on the full tree still wins.
+    expect(scoped('Art. 1.', 2)).toMatchObject({ path: 'Art. 1.' });
+    // Absent low number inside the code annex must NOT fall back to the decree's Art. 2.
+    expect(scoped('art. 2', 2)).toEqual({ candidate_paths: [] });
+    expect(scoped('art. 999', 2)).toEqual({ candidate_paths: [] });
+    // Ordinal and decimal matching inside a scoped code annex.
+    expect(scoped('art. 518-noviesdecies', 2)).toMatchObject({
+      node: { label: 'Allegato 1 Codice del processo amministrativo-art. 518 undevicies' },
+    });
+    expect(scoped('art. 416-bis.1', 2)).toMatchObject({
+      node: { label: 'Allegato 1 Codice del processo amministrativo-art. 416 bis.1' },
+    });
+    expect(scoped('art.194-quater', 2)).toMatchObject({
+      node: { label: 'Allegato 1 Codice del processo amministrativo-art.194-quater' },
+    });
+    // Suffix space/hyphen normalization.
+    expect(selectPart(tree, 'Allegato II-septies')).toMatchObject({ path: 'Allegato II septies' });
+    // Unique Allegato <id> prefix match excludes 10, 1-bis, and 1.1.
+    expect(selectPart(tree, 'Allegato 1')).toMatchObject({
+      path: 'Allegato 1 Codice del processo amministrativo',
+    });
+    // Near-match candidates on unscoped misses.
+    expect(selectPart(tree, 'art. 416-bis.1')).toEqual({
+      candidate_paths: [
+        'Allegato 1 Codice del processo amministrativo / Allegato 1 Codice del processo amministrativo-art. 416 bis.1',
+      ],
+    });
+    expect(selectPart(tree, 'Allegato I')).toEqual({
+      candidate_paths: [
+        'Parte II - Allegato I',
+        'Parte IV - Allegato I',
+        'Parte V - Allegato I',
+        'Parte V Bis - Allegato I',
+      ],
+    });
+    expect(selectPart(tree, 'Allegato I.01')).toEqual({
+      candidate_paths: ['Allegati - Allegato I.01'],
+    });
+    expect(selectPart(tree, 'art. 1.a')).toEqual({ candidate_paths: [] });
+    expect(scoped('art. 1.a', 2)).toEqual({ candidate_paths: [] });
+    expect(selectPart(tree, '   ')).toEqual({ candidate_paths: [] });
+  });
+
+  it('splits attachment article labels across all seven separators and keeps Unicode offsets and boundaries exact', () => {
+    expect(splitAttachmentArticle('CODICE CIVILE-art. 1102')).toEqual({
+      prefix: 'CODICE CIVILE',
+      article: 'art. 1102',
+    });
+    expect(splitAttachmentArticle('Codice penale militare di pace - art. 1')).toEqual({
+      prefix: 'Codice penale militare di pace',
+      article: 'art. 1',
+    });
+    expect(splitAttachmentArticle('Regolamento- art. 2')).toEqual({
+      prefix: 'Regolamento',
+      article: 'art. 2',
+    });
+    expect(splitAttachmentArticle('Allegati - Allegato I.01 art. 1')).toEqual({
+      prefix: 'Allegati - Allegato I.01',
+      article: 'art. 1',
+    });
+    expect(splitAttachmentArticle('Allegato 4 -art. 1')).toEqual({
+      prefix: 'Allegato 4',
+      article: 'art. 1',
+    });
+    expect(splitAttachmentArticle('Allegato I.4-art 1')).toEqual({
+      prefix: 'Allegato I.4',
+      article: 'art. 1',
+    });
+    expect(splitAttachmentArticle('Regolamento-art.194-quater')).toEqual({
+      prefix: 'Regolamento',
+      article: 'art. 194-quater',
+    });
+    expect(splitAttachmentArticle('Codice Penale-art. 416 bis.1')).toEqual({
+      prefix: 'Codice Penale',
+      article: 'art. 416 bis.1',
+    });
+    expect(splitAttachmentArticle('CODICE CIVILE-art. 314/2')).toEqual({
+      prefix: 'CODICE CIVILE',
+      article: 'art. 314/2',
+    });
+    // Turkish dotted I expands in UTF-16 under toLowerCase(); slicing must stay aligned.
+    expect(splitAttachmentArticle('İndice - art. 1')).toEqual({
+      prefix: 'İndice',
+      article: 'art. 1',
+    });
+    expect(splitAttachmentArticle('Allegato ex art. 5 - art. 2')).toEqual({
+      prefix: 'Allegato ex art. 5',
+      article: 'art. 2',
+    });
+    for (const nonArticle of [
+      'Parte 1',
+      'Part. 1',
+      'Art. 1',
+      '-art. 1',
+      '  - art. 1',
+      'Allegato I.4-art1',
+      'Allegato I.4-art. ',
+      'Allegato I.4-Tabella A',
+      '__proto__',
+    ]) {
+      expect(splitAttachmentArticle(nonArticle), nonArticle).toBeUndefined();
+    }
+  });
 });
 
 describe('AKN reference links', () => {
   const n2ls = (urn: string) => `https://www.normattiva.it/uri-res/N2Ls?${urn}`;
+  const eurLex = (celex: string) =>
+    `https://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:${celex}`;
 
   it('keeps rendering absolute, root-relative, unsafe and empty non-AKN hrefs as before', () => {
     expect(markupElement('ref', ' fonte ', { href: '/eli/id/2000/01/05/000G0001/ORIGINAL' })).toBe(
@@ -424,7 +695,7 @@ describe('AKN reference links', () => {
       markupElement('ref', ' direttiva (UE) 2024/2853 ', {
         href: '/akn/it/act/direttivaUe/eu/2024/2853/!main',
       }),
-    ).toBe(' direttiva (UE) 2024/2853 ');
+    ).toBe(` [direttiva (UE) 2024/2853](<${eurLex('32024L2853')}>) `);
     expect(markupElement('ref', '', { href: '/akn/it/act/direttivaUe/eu/2024/2853/!main' })).toBe(
       '',
     );
@@ -447,7 +718,7 @@ describe('AKN reference links', () => {
     );
     const article = selectProvision(tree, { article: '1' });
     expect(article.status === 'found' && renderLegalText(article.node)).toBe(
-      `Art. 1 Attuazione dell'[articolo 9](<${n2ls('urn:nir:stato:costituzione:1947-12-27~art9')}>)\n\n01. Prima ((**modifica**)) [articolo 1 del TUB](<${n2ls('urn:nir:stato:decreto.legislativo:1993;385~art1')}>) e regolamento (UE) 2022/2065 dopo.\n\na) Voce *interna*.\n\n2. Secondo comma.`,
+      `Art. 1 Attuazione dell'[articolo 9](<${n2ls('urn:nir:stato:costituzione:1947-12-27~art9')}>)\n\n01. Prima ((**modifica**)) [articolo 1 del TUB](<${n2ls('urn:nir:stato:decreto.legislativo:1993;385~art1')}>) e [regolamento (UE) 2022/2065](<${eurLex('32022R2065')}>) dopo.\n\na) Voce *interna*.\n\n2. Secondo comma.`,
     );
 
     const html = parseArticleHtml(
@@ -487,10 +758,200 @@ describe('AKN reference links', () => {
     ] as const) {
       expect(text).toContain(`[${label}](<${n2ls(urn)}>)`);
     }
-    for (const label of ['regolamento (UE) 2017/745', 'direttiva (UE) 2024/2853', 'a 11-bis']) {
+    for (const [label, celex] of [
+      ['regolamento (UE) 2017/745', '32017R0745'],
+      [
+        'direttiva (UE) 2024/2853 del Parlamento europeo e del Consiglio, del 23 ottobre 2024',
+        '32024L2853',
+      ],
+      ['direttiva 95/46/CE (regolamento', '31995L0046'],
+      ['direttiva 98/79/CE e la decisione', '31998L0079'],
+      [
+        "direttiva (UE) 2018/1972 del Parlamento europeo e del Consiglio, dell'11 dicembre 2018",
+        '32018L1972',
+      ],
+    ] as const) {
+      expect(text).toContain(`[${label}](<${eurLex(celex)}>)`);
+    }
+    for (const label of [
+      'a 11-bis',
+      '(UE) 2017/2394 e la direttiva',
+      'regolamento (UE) 2017/2394 e la direttiva',
+      '2010/227/UE della Commissione',
+      '97/7/CE',
+    ]) {
       expect(text).toContain(label);
       expect(text).not.toContain(`[${label}`);
     }
+    expect(text).not.toContain('CELEX:32017L2394');
+    expect(text).not.toContain('CELEX:32010L0227');
+  });
+
+  it('rewrites EU bare-year regolamento links, strips unmapped ones, and leaves full-date, EUR-Lex and img links intact', () => {
+    for (const [href, label, celex] of [
+      [
+        'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394~art3-num6',
+        ' regolamento (UE) 2017/2394 ',
+        '32017R2394',
+      ],
+      [
+        'https://normattiva.it/uri-res/N2Ls?urn:nir:ministero.sviluppo.economico:regolamento:2017;2394',
+        'regolamento (UE) 2017/2394',
+        '32017R2394',
+      ],
+      [
+        '/uri-res/N2Ls?urn:nir::regolamento:2018;302~art7-par1',
+        'regolamento (UE) 2018/302',
+        '32018R0302',
+      ],
+      ['urn:nir::regolamento:2016;679', 'Regolamento (UE)2016/679', '32016R0679'],
+      ['urn:nir::regolamento:1992;2407', 'regolamento (CEE) n. 2407/92', '31992R2407'],
+      [
+        'https://www.normattiva.it/uri-res/N2Ls?urn%3Anir%3A%3Aregolamento%3A2017%3B2394%7Eart3',
+        'regolamento (UE) 2017/2394',
+        '32017R2394',
+      ],
+      ['urn:nir::regolamento:2022;2065#art_6', 'regolamento (UE) 2022/2065', '32022R2065'],
+      [
+        'https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2022;2065%23art_6',
+        'regolamento (UE) 2022/2065',
+        '32022R2065',
+      ],
+      [
+        'https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2022;2065!vig=2024-01-01',
+        'regolamento (UE) 2022/2065',
+        '32022R2065',
+      ],
+      [
+        ' https://www.normattiva.it/uri-res/N2Ls?urn:nir:autorita.garante.concorrenza.mercato:regolamento:2004;0261 ',
+        'regolamento (CE) 261/2004',
+        '32004R0261',
+      ],
+    ] as const) {
+      const trimmed = label.trim();
+      expect(markupElement('a', label, { href })).toBe(
+        label.replace(trimmed, `[${trimmed}](<${eurLex(celex)}>)`),
+      );
+    }
+
+    for (const [href, label] of [
+      [
+        'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2020;1070',
+        ' regolamento 2020/1070 ',
+      ],
+      [
+        'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2008;1272',
+        'regolamento 1272/2008',
+      ],
+      ['/uri-res/N2Ls?urn:nir::regolamento:1992;2407~art8', ' articoli 8\n'],
+      ['urn:nir::regolamento:2021;23', 'regolamento 2021/23'],
+      ['urn:nir::regolamento:1949;1', 'regolamento (CEE) 1/49'],
+      ['urn:nir::regolamento:2022;0000', 'regolamento (UE) 2022/0'],
+      ['urn:nir::regolamento:2022;12345', 'regolamento (UE) 2022/12345'],
+      ['urn:nir::regolamento:2022;2065', '   '],
+      ['urn:nir::regolamento:2022;2065#art_6', 'regolamento 2022/2065'],
+      [
+        'https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2022;2065!vig=2024-01-01',
+        'regolamento 2022/2065',
+      ],
+    ] as const) {
+      expect(markupElement('a', label, { href })).toBe(label);
+    }
+
+    expect(
+      markupElement('a', 'regolamento 19 ottobre 1998, n. 390', {
+        href: 'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:1998-10-19;390',
+      }),
+    ).toBe(
+      '[regolamento 19 ottobre 1998, n. 390](<http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:1998-10-19;390>)',
+    );
+    expect(
+      markupElement('a', 'regolamento 390/1998', {
+        href: 'urn:nir::regolamento:1998-10-19;390',
+      }),
+    ).toBe('[regolamento 390/1998](<urn:nir::regolamento:1998-10-19;390>)');
+    expect(
+      markupElement('a', 'regolamento 390/1998', {
+        href: '/uri-res/N2Ls?urn:nir::regolamento:1998-10-19;390',
+      }),
+    ).toBe(
+      '[regolamento 390/1998](<https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:1998-10-19;390>)',
+    );
+    expect(
+      markupElement('a', 'direttiva 2004/40/CE', {
+        href: 'http://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:32004L0040',
+      }),
+    ).toBe(
+      '[direttiva 2004/40/CE](<http://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:32004L0040>)',
+    );
+    expect(
+      markupElement('img', '', {
+        src: 'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394',
+        alt: 'regolamento (UE) 2017/2394',
+      }),
+    ).toBe(
+      '![regolamento (UE) 2017/2394](<http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394>)',
+    );
+    expect(
+      markupElement('img', '', {
+        src: '/akn/it/act/direttivaUe/eu/2024/2853/!main',
+        alt: 'direttiva (UE) 2024/2853',
+      }),
+    ).toBe(
+      '![direttiva (UE) 2024/2853](<https://www.normattiva.it/akn/it/act/direttivaUe/eu/2024/2853/!main>)',
+    );
+    expect(
+      markupElement('a', 'regolamento (UE) 2017/2394', {
+        href: 'https://evil.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394',
+      }),
+    ).toBe(
+      '[regolamento (UE) 2017/2394](<https://evil.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394>)',
+    );
+    expect(
+      markupElement('a', 'regolamento (UE) 2017/2394', {
+        href: 'https://user:pass@www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394',
+      }),
+    ).toBe(
+      'regolamento (UE) 2017/2394 (https://user:pass@www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394)',
+    );
+    expect(
+      markupElement('a', 'regolamento (UE) 2017/2394', {
+        href: 'https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394%ZZ',
+      }),
+    ).toBe(
+      '[regolamento (UE) 2017/2394](<https://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394%ZZ>)',
+    );
+  });
+
+  it('rewrites bare-year regolamento links in captured article HTML fixtures', () => {
+    const tuir = renderLegalText(parseArticleHtml(readFixture('normattiva-tuir-art10.html')));
+    expect(
+      tuir.match(new RegExp(eurLex('32019R1238').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')),
+    ).toHaveLength(2);
+    expect(tuir).not.toMatch(/N2Ls\?[^>\s]*regolamento:/i);
+
+    const dlgs211 = renderLegalText(parseArticleHtml(capturedDlgs211Art1Html));
+    expect(dlgs211).toContain(
+      `[articolo 6, paragrafo 3, del regolamento (UE) 2022/2065](<${eurLex('32022R2065')}>)`,
+    );
+    expect(dlgs211).not.toMatch(/N2Ls\?[^>\s]*regolamento:/i);
+
+    const dlgs206 = renderLegalText(
+      parseArticleHtml(readFixture('normattiva-dlgs206-2005-art144bis.html')),
+    );
+    expect(
+      dlgs206.match(new RegExp(eurLex('32017R2394').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')),
+    ).toHaveLength(7);
+    expect(
+      dlgs206.match(new RegExp(eurLex('32018R0302').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')),
+    ).toHaveLength(4);
+    expect(dlgs206).not.toMatch(/N2Ls\?[^>\s]*regolamento:/i);
+    expect(dlgs206).toContain(
+      '(<http://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:32017R2394>)',
+    );
+    expect(dlgs206).toContain(
+      '(<http://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:32023L2225>)',
+    );
   });
 
   it('renders link labels and inline formatting in linear time', () => {
@@ -500,12 +961,50 @@ describe('AKN reference links', () => {
       ['breaks throughout', (n: number) => `x${'  \r\n'.repeat(n / 4)}y`],
     ] as const;
     const akn = '/akn/it/act/legge/stato/2000-01-01/1/!main#art_2';
+    const regHref = 'http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;2394';
     expect(markupElement('ref', ' x ', { href: akn })).toBe(
       ` [x](<${n2ls('urn:nir:stato:legge:2000-01-01;1~art2')}>) `,
     );
     assertLinearTime((text) => markupElement('ref', text, { href: akn }), shapes);
     assertLinearTime((text) => markupElement('a', text, { href: '/fonte' }), shapes);
     assertLinearTime((text) => markupElement('b', text, {}), shapes);
+    assertLinearTime(
+      (text) => {
+        if (markupElement('a', text, { href: regHref }) !== text) {
+          throw new Error('Expected plain unmapped regolamento label');
+        }
+      },
+      [...shapes, ['repeated open-paren space', (n) => '( '.repeat(n / 2)]],
+    );
+    assertLinearTime(
+      (href) => {
+        if (
+          markupElement('a', 'regolamento (UE) 2017/2394', { href }) !==
+          'regolamento (UE) 2017/2394'
+        ) {
+          throw new Error('Expected stripped bare-year regolamento label');
+        }
+      },
+      [
+        [
+          'long N2Ls issuer with invalid number',
+          (n) =>
+            `http://www.normattiva.it/uri-res/N2Ls?urn:nir:${'a'.repeat(n)}:regolamento:2017;0`,
+        ],
+        [
+          'long N2Ls number',
+          (n) => `http://www.normattiva.it/uri-res/N2Ls?urn:nir::regolamento:2017;${'1'.repeat(n)}`,
+        ],
+        [
+          'long N2Ls fragment ending in break',
+          (n) => `urn:nir::regolamento:2017;0~${'a'.repeat(n)}\ny`,
+        ],
+        [
+          'long N2Ls fragment with breaks throughout',
+          (n) => `urn:nir::regolamento:2017;0~${'  \r\n'.repeat(n / 4)}`,
+        ],
+      ],
+    );
   }, 0);
 });
 
@@ -924,6 +1423,184 @@ describe('article HTML', () => {
       ],
     ]);
   }, 0);
+
+  it('parses unarticled attachment-just-text annexes, table-akn, art_aggiornamento-akn, and leading <br> without duplicating labels', () => {
+    const dlgs81 = parseArticleHtml(readFixture('normattiva-dlgs81-2008-annex1-art1.html'));
+    expect(isAttachmentIndex(dlgs81)).toBe(false);
+    expect(unarticledAnnexLabel(dlgs81)).toBe('ALLEGATO I');
+    const dlgs81Text = renderLegalText(dlgs81);
+    expect(dlgs81Text.startsWith('ALLEGATO I\n\n')).toBe(true);
+    expect(dlgs81Text).not.toMatch(/^ALLEGATO I\s+ALLEGATO I/);
+    expect(dlgs81Text).toContain('FATTISPECIE');
+    expect(dlgs81Text).toContain('Euro 3.000');
+
+    const dlgs206 = parseArticleHtml(
+      readFixture('normattiva-dlgs206-2005-annex2-art1septies-20261205.html'),
+    );
+    expect(isAttachmentIndex(dlgs206)).toBe(false);
+    expect(unarticledAnnexLabel(dlgs206)).toBe('Allegato II-septies');
+    const dlgs206Text = renderLegalText(dlgs206);
+    expect(dlgs206Text.startsWith('Allegato II-septies\n\n')).toBe(true);
+    expect(dlgs206Text).not.toMatch(/^Allegato II-septies\s+Allegato II-septies/);
+    expect(dlgs206Text).toContain('19 giugno 2026');
+
+    const dlgs81Bis = parseArticleHtml(readFixture('normattiva-dlgs81-2008-annex1-art2.html'));
+    expect(isAttachmentIndex(dlgs81Bis)).toBe(false);
+    expect(unarticledAnnexLabel(dlgs81Bis)).toBe('Allegato I-bis');
+    const dlgs81BisText = renderLegalText(dlgs81Bis);
+    expect(dlgs81BisText.startsWith('Allegato I-bis\n\n')).toBe(true);
+    expect(dlgs81BisText).toContain('DECURTAZIONE DI CREDITI');
+
+    const arabic = parseArticleHtml(
+      '<div class="bodyTesto"><span class="attachment-just-text"><br>  <br>ALLEGATO 1<br>Tabella tecnica.</span><span class="table-akn"><table><tr><td>Riga 1</td></tr></table></span><div class="art_aggiornamento-akn">Nota finale.</div></div>',
+    );
+    expect(unarticledAnnexLabel(arabic)).toBe('ALLEGATO 1');
+    expect(printedAnnexNumber(arabic)).toBe(1);
+    const arabicText = renderLegalText(arabic);
+    expect(arabicText.startsWith('ALLEGATO 1\nTabella tecnica.')).toBe(true);
+    expect(arabicText).not.toMatch(/^ALLEGATO 1\s+ALLEGATO 1/);
+    expect(arabicText).toContain('Tabella tecnica.');
+    expect(arabicText).toContain('Riga 1');
+    expect(arabicText).toContain('Nota finale.');
+
+    const articulatedRoman = parseArticleHtml(
+      '<span class="attachment-just-text">Allegato I.1<br>Art. 1<br>1. Definizioni.</span>',
+    );
+    expect(unarticledAnnexLabel(articulatedRoman)).toBeUndefined();
+    expect(
+      selectProvision(articulatedRoman, { article: '1', annex: 2 }, { articleResponse: true })
+        .status,
+    ).toBe('found');
+  });
+
+  it('detects INDICE ALLEGATI and rejects non-index attachment lists', () => {
+    const dlgs36 = parseArticleHtml(readFixture('normattiva-dlgs36-2023-annex1-art1.html'));
+    expect(isAttachmentIndex(dlgs36)).toBe(true);
+    expect(unarticledAnnexLabel(dlgs36)).toBeUndefined();
+
+    const mixedRefs = parseArticleHtml(
+      '<span class="attachment-just-text">INDICE ALLEGATI<br>Allegato A<br>Titolo uno<br>Allegato II-bis.1<br>Riga 1<br>Riga 2<br>Riga 3<br>Allegato I 13<br>Allegato 1</span>',
+    );
+    expect(isAttachmentIndex(mixedRefs)).toBe(true);
+
+    for (const [name, body] of [
+      ['single entry', 'INDICE ALLEGATI<br>Allegato I.1<br>Solo uno'],
+      ['prose before first entry', 'INDICE ALLEGATI<br>Premessa.<br>Allegato 1<br>Allegato 2'],
+      ['four title lines', 'INDICE ALLEGATI<br>Allegato 1<br>1<br>2<br>3<br>4<br>Allegato 2'],
+      ['contains article', 'INDICE ALLEGATI<br>Allegato 1<br>Allegato 2<br>Art. 1<br>Testo.'],
+    ] as const) {
+      const tree = parseArticleHtml(`<span class="attachment-just-text">${body}</span>`);
+      expect(isAttachmentIndex(tree), name).toBe(false);
+    }
+  });
+
+  it('distinguishes unrecognized-HTML throws from parser limit throws via isNoArticleHtmlError', () => {
+    for (const html of [
+      '<p>Risposta senza articolo.</p>',
+      '<span class="attachment-just-text"><br>   <br></span>',
+    ]) {
+      let caught: unknown;
+      try {
+        parseArticleHtml(html);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject(invalidArticle);
+      expect(isNoArticleHtmlError(caught)).toBe(true);
+      expect(Object.keys((caught as { data: Record<string, unknown> }).data)).toEqual(['reason']);
+    }
+
+    let limitError: unknown;
+    try {
+      parseArticleHtml(`${articleHeader}${'<span>'.repeat(256)}Testo.${'</span>'.repeat(256)}`);
+    } catch (error) {
+      limitError = error;
+    }
+    expect(limitError).toMatchObject(invalidArticle);
+    expect(isNoArticleHtmlError(limitError)).toBe(false);
+  });
+
+  it('orders comma suffixes by shared ordinal rank and accepts multi-part hyphenated suffixes', () => {
+    for (const [name, body] of [
+      ['sexdecies/sexiesdecies', '1. Uno.<br>1-sexdecies. A.<br>1-sexiesdecies. B.'],
+      ['novies/nonies', '1. Uno.<br>1-novies. A.<br>1-nonies. B.'],
+      ['octiesdecies/duodevicies', '1. Uno.<br>1-octiesdecies. A.<br>1-duodevicies. B.'],
+      ['noviesdecies/undevicies', '1. Uno.<br>1-noviesdecies. A.<br>1-undevicies. B.'],
+    ] as const) {
+      const tree = parseArticleHtml(
+        `<h2 class="article-num-akn">Art. 8</h2><span class="art-just-text-akn">${body}</span>`,
+      );
+      const art = selectProvision(tree, { article: '8' }, { articleResponse: true });
+      expect(art.status === 'found' ? outlineCommi(art.node) : undefined, name).toEqual([]);
+    }
+
+    const ordered = parseArticleHtml(
+      '<h2 class="article-num-akn">Art. 8</h2><span class="art-just-text-akn">1. Uno.<br>1-quindecies. A.<br>1-sex-decies. B.<br>1-undevicies. C.<br>1-vicies-semel. D.<br>1-tricies. E.<br>2. Due.<br>2-vicies-semel. F.</span>',
+    );
+    const art = selectProvision(ordered, { article: '8' }, { articleResponse: true });
+    expect(art.status === 'found' ? outlineCommi(art.node).map((c) => c.label) : []).toEqual([
+      '1',
+      '1-quindecies',
+      '1-sex-decies',
+      '1-undevicies',
+      '1-vicies-semel',
+      '1-tricies',
+      '2',
+      '2-vicies-semel',
+    ]);
+    const picked = selectProvision(
+      ordered,
+      { article: '8', comma: '2-vicies-semel' },
+      { articleResponse: true },
+    );
+    expect(picked.status === 'found' && picked.nodes.map(renderLegalText)).toEqual([
+      '2-vicies-semel. F.',
+    ]);
+  });
+
+  it('parses worst-case INDICE ALLEGATI and hyphenated comma shapes in linear time', () => {
+    assertLinearTime(
+      (html) => {
+        const tree = parseArticleHtml(html);
+        expect(isAttachmentIndex(tree)).toBe(false);
+      },
+      [
+        [
+          'long Allegato line ending in newline',
+          (n) =>
+            `<span class="attachment-just-text">INDICE ALLEGATI\nAllegato ${'A'.repeat(n)}\ny</span>`,
+        ],
+        [
+          'long Roman Allegato line ending in newline',
+          (n) =>
+            `<span class="attachment-just-text">INDICE ALLEGATI\nAllegato ${'I'.repeat(n)}\ny</span>`,
+        ],
+        [
+          'repeated crlf in INDICE ALLEGATI',
+          (n) =>
+            `<span class="attachment-just-text">INDICE ALLEGATI\n${'  \r\n'.repeat(Math.floor(n / 4))}Allegato 1</span>`,
+        ],
+        [
+          'long two-part comma suffix',
+          (n) =>
+            `<h2 class="article-num-akn">Art. 1</h2><span class="art-just-text-akn">1-${' '.repeat(Math.floor(n / 4))}${'a'.repeat(Math.floor(n / 4))}-${'b'.repeat(Math.floor(n / 4))}\ny</span>`,
+        ],
+      ],
+    );
+    assertLinearTime(
+      (html) => {
+        const tree = parseArticleHtml(html);
+        expect(isAttachmentIndex(tree)).toBe(true);
+      },
+      [
+        [
+          'many INDICE ALLEGATI entries',
+          (n) =>
+            `<span class="attachment-just-text">INDICE ALLEGATI\n${'Allegato I.1\n'.repeat(Math.floor(n / 13))}</span>`,
+        ],
+      ],
+    );
+  }, 0);
 });
 
 describe('provision selectors', () => {
@@ -979,6 +1656,234 @@ describe('provision selectors', () => {
       status: 'selector_absent',
       cause,
     });
+  });
+
+  it('distinguishes decimal articles and matches extended suffix synonyms by ordinal', () => {
+    const doc: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [
+        { kind: 'article', label: 'Art. 35.', children: ['trentacinque'] },
+        { kind: 'article', label: 'Art. 35.1.', children: ['trentacinque-uno'] },
+        { kind: 'article', label: 'Art. 35.2.', children: ['trentacinque-due'] },
+        { kind: 'article', label: 'Art. 90-bis.', children: ['novanta-bis'] },
+        { kind: 'article', label: 'Art. 90-bis.1.', children: ['novanta-bis-uno'] },
+        { kind: 'article', label: 'Art. 518-undevicies.', children: ['undevicies'] },
+        { kind: 'article', label: 'Art. 609-nonies.', children: ['nonies'] },
+        { kind: 'article', label: 'Art. 98-vicies-semel.', children: ['viciessemel'] },
+        { kind: 'article', label: 'Art. 2-sex-decies.', children: ['sexdecies'] },
+        { kind: 'article', label: 'Art. 98-tricies.', children: ['tricies'] },
+      ],
+    };
+    const read = (address: Parameters<typeof selectProvision>[1]) => {
+      const res = selectProvision(doc, address);
+      return res.status === 'found' ? res.node.children[0] : res.status;
+    };
+    expect(read({ article: '35' })).toBe('trentacinque');
+    expect(read({ article: '35.1' })).toBe('trentacinque-uno');
+    expect(read({ article: '35.2' })).toBe('trentacinque-due');
+    expect(read({ article: '90', suffix: 'bis' })).toBe('novanta-bis');
+    expect(read({ article: '90', suffix: 'bis.1' })).toBe('novanta-bis-uno');
+    expect(read({ article: '518', suffix: 'noviesdecies' })).toBe('undevicies');
+    expect(read({ article: '518', suffix: 'undevicies' })).toBe('undevicies');
+    expect(read({ article: '609', suffix: 'novies' })).toBe('nonies');
+    expect(read({ article: '609', suffix: 'nonies' })).toBe('nonies');
+    expect(read({ article: '98', suffix: 'viciessemel' })).toBe('viciessemel');
+    expect(read({ article: '2', suffix: 'sexiesdecies' })).toBe('sexdecies');
+    expect(read({ article: '98', suffix: 'tricies' })).toBe('tricies');
+    expect(legalLabel('article', 'Art. 5.0')).toBeUndefined();
+    expect(legalLabel('article', 'Art. 5.01')).toBeUndefined();
+    expect(legalLabel('article', 'Art. 5.1.2')).toBeUndefined();
+    expect(legalLabel('article', 'Art. 5-bis.0')).toBeUndefined();
+    expect(legalLabel('article', 'Art. 5.1-bis')).toBeUndefined();
+    expect(legalLabel('article', 'Art. 314/2')).toBeUndefined();
+    expect(legalLabel('article', 'Art.1')).toBeUndefined();
+  });
+
+  it('keeps Roman-numeral annexes readable in article responses without relaxing export position checks', () => {
+    const romanDoc: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [
+        {
+          kind: 'annex',
+          label: 'Allegato I.1',
+          children: [{ kind: 'article', label: 'Art. 1', children: ['Testo I.1.'] }],
+        },
+      ],
+    };
+    expect(
+      selectProvision(romanDoc, { article: '1', annex: 2 }, { articleResponse: true }),
+    ).toMatchObject({
+      status: 'found',
+      node: { label: 'Art. 1' },
+    });
+    // Export mode still rejects an unnumbered/Roman annex unless codeAnnex is true.
+    expect(selectProvision(romanDoc, { article: '1', annex: 1 })).toEqual({
+      status: 'article_absent',
+    });
+    const higherArabic: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [
+        {
+          kind: 'annex',
+          label: 'ALLEGATO 3',
+          children: [{ kind: 'article', label: 'Art. 1', children: ['Tre.'] }],
+        },
+      ],
+    };
+    expect(
+      selectProvision(higherArabic, { article: '1', annex: 2 }, { articleResponse: true }),
+    ).toEqual({ status: 'article_absent' });
+    const overflowArabic: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [
+        {
+          kind: 'annex',
+          label: `ALLEGATO ${'9'.repeat(400)}`,
+          children: [{ kind: 'article', label: 'Art. 1', children: ['Troppo.'] }],
+        },
+      ],
+    };
+    expect(
+      selectProvision(overflowArabic, { article: '1', annex: 2 }, { articleResponse: true }),
+    ).toEqual({ status: 'article_absent' });
+    expect(printedAnnexNumber(overflowArabic)).toBeUndefined();
+    expect(printedAnnexNumber(romanDoc)).toBeUndefined();
+    expect(printedAnnexNumber(higherArabic)).toBe(3);
+    expect(
+      printedAnnexNumber({
+        kind: 'document',
+        label: '',
+        children: [
+          { kind: 'annex', label: 'ALLEGATO 1', children: [] },
+          { kind: 'annex', label: 'ALLEGATO 2', children: [] },
+        ],
+      }),
+    ).toBeUndefined();
+    expect(printedAnnexNumber({ kind: 'document', label: '', children: [] })).toBeUndefined();
+    expect(
+      printedAnnexNumber({
+        kind: 'document',
+        label: '',
+        children: [
+          { kind: 'annex', label: 'Indice generale', children: [] },
+          { kind: 'annex', label: 'ALLEGATO 2 Norme', children: [] },
+        ],
+      }),
+    ).toBe(2);
+  });
+
+  it('accepts two-part hyphenated comma and letter suffixes and keeps range selection consistent', () => {
+    expect(legalLabel('comma', '2-sex-decies.')).toBe('2-sex-decies');
+    expect(legalLabel('comma', '2-vicies-semel.')).toBe('2-vicies-semel');
+    expect(legalLabel('comma', '2-a-b-c.')).toBeUndefined();
+    expect(legalLabel('letter', 'a-sex-decies)')).toBe('a-sex-decies');
+    expect(legalLabel('letter', 'a-b-c-d)')).toBeUndefined();
+    const doc: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [
+        {
+          kind: 'article',
+          label: 'Art. 1',
+          children: [
+            {
+              kind: 'comma',
+              label: '2-sex-decies.',
+              children: [{ kind: 'letter', label: 'a-sex-decies)', children: ['Voce.'] }],
+            },
+            { kind: 'comma', label: '2-vicies-semel.', children: ['Altro.'] },
+          ],
+        },
+      ],
+    };
+    expect(
+      selectProvision(doc, { article: '1', comma: '2-sex-decies', letter: 'a-sex-decies' }),
+    ).toMatchObject({ status: 'found', nodes: [{ label: 'a-sex-decies)' }] });
+    expect(
+      selectProvision(doc, { article: '1', comma: '2-sex-decies..2-vicies-semel' }),
+    ).toMatchObject({
+      status: 'found',
+      nodes: [{ label: '2-sex-decies.' }, { label: '2-vicies-semel.' }],
+    });
+  });
+
+  it('keeps attachment splitting, legalLabel, and selectPart linear on adversarial inputs', () => {
+    const tinyTree: LegalNode = {
+      kind: 'document',
+      label: '',
+      children: [{ kind: 'article', label: 'Art. 1.', children: ['Testo.'] }],
+    };
+    assertLinearTime(
+      (input) => {
+        expect(splitAttachmentArticle(input)).toBeUndefined();
+      },
+      [
+        ['repeated - art', (n) => ' - art '.repeat(Math.ceil(n / 7))],
+        ['repeated dashes', (n) => `${'-'.repeat(n)}art.`],
+        ['long spaces before newline', (n) => `A${' '.repeat(n)}\ny`],
+        ['repeated crlf', (n) => '  \r\n'.repeat(Math.ceil(n / 4))],
+      ],
+    );
+    assertLinearTime(
+      (input) => {
+        expect(legalLabel('article', input)).toBe('1');
+      },
+      [
+        ['spaces after art 1', (n) => `Art. 1${' '.repeat(n)}\ny`],
+        ['repeated - after art 1', (n) => `Art. 1${' - '.repeat(Math.ceil(n / 3))}x`],
+      ],
+    );
+    assertLinearTime(
+      (input) => {
+        expect(legalLabel('article', input)).toBe('1-vicies');
+      },
+      [['spaces after vicies', (n) => `Art. 1-vicies${' '.repeat(n)}x`]],
+    );
+    assertLinearTime(
+      (input) => {
+        expect(legalLabel('article', input)).toBeUndefined();
+      },
+      [['repeated crlf after art', (n) => `Art.${'  \r\n'.repeat(Math.ceil(n / 4))}`]],
+    );
+    assertLinearTime(
+      (input) => {
+        expect(selectPart(tinyTree, input)).toEqual({ candidate_paths: [] });
+      },
+      [
+        ['dotted article tail', (n) => `art. 1${'.a'.repeat(Math.ceil(n / 2))} `],
+        ['repeated vicies suffix', (n) => `Allegato ${'a vicies '.repeat(Math.ceil(n / 9))}x`],
+        ['long line ending in newline', (n) => `Allegato ${' '.repeat(n)}\ny`],
+        ['repeated crlf in selector', (n) => `Art.${'  \r\n'.repeat(Math.ceil(n / 4))}y`],
+        ['repeated spaces around dashes', (n) => `Allegato ${' - '.repeat(Math.ceil(n / 3))}x`],
+      ],
+    );
+
+    const attachmentPlaceholder =
+      '<attachments><attachment eId="att_1"><document><mainBody><article eId="art_1_annex"><num>Art. 1</num><p>Allegato separato.</p></article></mainBody></document></attachment></attachments>';
+    assertLinearTime(
+      (input) => {
+        const parsed = parseAkn(xml.replace(attachmentPlaceholder, input));
+        expect(parsed.tree.children.length).toBeGreaterThan(0);
+      },
+      [
+        [
+          'long continuation label',
+          (n) =>
+            `<attachments><attachment><doc name="a-art. 1"><mainBody><p>x</p></mainBody></doc></attachment><attachment><doc name="${'a-'.repeat(Math.ceil(n / 2))}b"><mainBody><p>y</p></mainBody></doc></attachment></attachments>`,
+        ],
+        [
+          'long matching prefix',
+          (n) => {
+            const prefix = `${'a-'.repeat(Math.ceil(n / 4))}a`;
+            return `<attachments><attachment><doc name="${prefix}-art. 1"><mainBody><p>x</p></mainBody></doc></attachment><attachment><doc name="${prefix}-b"><mainBody><p>y</p></mainBody></doc></attachment></attachments>`;
+          },
+        ],
+      ],
+    );
   });
 });
 

@@ -45,10 +45,11 @@ export type NormattivaCoordinatesRequest = {
   dataGU: string;
   codiceRedazionale: string;
   idArticolo: number;
-  sottoArticolo: 1 | 2;
-  sottoArticolo1: 0;
+  sottoArticolo: number;
+  sottoArticolo1: number;
+  flagTipoArticolo?: number;
   dataVigenza?: string;
-  versione?: number;
+  tipoDettaglio?: 'originario';
 };
 
 /** Verified single-act filters for a current AKN export. */
@@ -163,7 +164,7 @@ export const blankArticleMissSchema = z.strictObject({
 export type NormattivaDetailResult =
   | { status: 'found'; act: NormattivaDetailAct & { articoloHtml: string } }
   | { status: 'ambiguous'; candidates: NormattivaDetailAct[] }
-  | { status: 'not_found'; reason: 'article_absent' | 'unknown_act' }
+  | { status: 'not_found'; reason: 'article_absent' | 'unknown_act'; codiceRedazionale?: string }
   | { status: 'unsupported_address' }
   | { status: 'upstream_refused'; retryAfterSeconds?: number };
 

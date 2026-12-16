@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   absoluteUrlSchema,
   actRefSchema,
+  citationMissReasonSchema,
   dateSelectionSchema,
   isoDateSchema,
   provisionAddressSchema,
@@ -13,8 +14,17 @@ import {
 
 const rawAddress = z
   .strictObject({
-    article: z.string().describe('Numeric article label. Preserve any leading zeroes.'),
-    suffix: z.string().optional().describe('Italian article suffix, such as bis or ter.'),
+    article: z
+      .string()
+      .describe(
+        'Numeric article label, including positive decimals such as 518.1. Preserve any leading zeroes. Use 1 for an annex without articles.',
+      ),
+    suffix: z
+      .string()
+      .optional()
+      .describe(
+        'Italian article suffix from bis through tricies, optionally with a positive decimal such as bis.1.',
+      ),
     annex: z
       .int()
       .positive()
@@ -42,7 +52,7 @@ const selector = z
 /** Select precise articles and the text of a single legal version. */
 export const provisionInput = z.strictObject({
   act: actRefSchema.describe(
-    'Publication coordinates or an Italian citation, URN:NIR, ELI, or Normattiva URL.',
+    'Publication coordinates or an Italian citation, URN:NIR, ELI, Normattiva or Gazzetta Ufficiale URL.',
   ),
   provisions: z
     .array(selector)
@@ -220,8 +230,14 @@ export const provisionOutput = z.strictObject({
     .array(selector)
     .optional()
     .describe('Exact selectors remaining for the next call.'),
-  notices: z.array(z.string()).optional().describe('Continuation instructions.'),
+  notices: z
+    .array(z.string())
+    .optional()
+    .describe('Continuation instructions and unshifted printed-annex position notices.'),
   found: z.literal(false).optional().describe('The requested act could not be uniquely resolved.'),
+  reason: citationMissReasonSchema
+    .optional()
+    .describe('Lookup miss reason when the act could not be found.'),
   candidates: candidates.candidates
     .optional()
     .describe('Distinct matching publications, where applicable.'),

@@ -5,7 +5,7 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { type DefaultTreeAdapterTypes, parseFragment } from 'parse5';
-import { legalSuffixSchema } from './contracts.js';
+import { LEGAL_SUFFIX_ORDINAL } from './contracts.js';
 import { markupElement, markupText } from './legal-markup.js';
 import { type LegalNode, legalLabel } from './legal-text.js';
 
@@ -16,6 +16,19 @@ const maxHtmlBytes = 4 * 1024 * 1024;
 const maxHtmlDepth = 256;
 const maxHtmlNodes = 50_000;
 const ignoredTags = new Set(['script', 'style', 'template']);
+
+const noArticleErrors = new WeakSet<McpError>();
+const unarticledAnnexLabels = new WeakMap<LegalNode, string>();
+
+/** Whether an error from `parseArticleHtml` signals markup with no recognized article or annex. */
+export function isNoArticleHtmlError(error: unknown): boolean {
+  return error instanceof McpError && noArticleErrors.has(error);
+}
+
+/** Printed heading of an unarticled `attachment-just-text` annex returned by `parseArticleHtml`. */
+export function unarticledAnnexLabel(tree: LegalNode): string | undefined {
+  return unarticledAnnexLabels.get(tree);
+}
 
 function invalidArticle(message: string): McpError {
   return new McpError(JsonRpcErrorCode.SerializationError, message, {
@@ -182,10 +195,8 @@ function expand(nodes: HtmlNode[]): (LegalNode | string)[] {
   });
 }
 
-const dottedComma = /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+)?\.(?=\s|$)/i;
-const suffixRank = new Map<string, number>(
-  legalSuffixSchema.options.map((suffix, index) => [suffix, index]),
-);
+const dottedComma = /^(?:\(\(\s*)?\d+(?:\s*-\s*[a-z]+(?:\s*-\s*[a-z]+)?)?\.(?=\s|$)/i;
+const commaSuffixTail = /^[a-z]+(?:[- ][a-z]+)*$/;
 
 interface ParsedCommaLabel {
   base: number;
@@ -194,11 +205,14 @@ interface ParsedCommaLabel {
 }
 
 function parseCommaLabel(label: string): ParsedCommaLabel | undefined {
-  const [rawBase, rawSuffix, extra] = label.split('-');
-  if (!rawBase || extra !== undefined || !/^\d+$/.test(rawBase)) return undefined;
+  const dash = label.indexOf('-');
+  const rawBase = dash < 0 ? label : label.slice(0, dash);
+  if (!/^\d+$/.test(rawBase)) return undefined;
   const base = Number(rawBase);
-  if (rawSuffix === undefined) return { base, rawBase };
-  const rank = suffixRank.get(rawSuffix);
+  if (dash < 0) return { base, rawBase };
+  const rawSuffix = label.slice(dash + 1);
+  if (!commaSuffixTail.test(rawSuffix)) return undefined;
+  const rank = LEGAL_SUFFIX_ORDINAL.get(rawSuffix.replace(/[- ]/g, ''));
   return rank === undefined ? undefined : { base, rawBase, suffixRank: rank };
 }
 
@@ -368,13 +382,42 @@ function* htmlFlow(nodes: HtmlNode[]): Generator<HtmlNode> {
   }
 }
 
+const annexIndexHeading = /^allegato\s+(.*)$/i;
+const annexIndexRef =
+  /^(?:[IVXLCDM]+|\d+|[A-Z])(?:(?:\.|\s+)\d+(?:-[a-zA-Z]+(?:-[a-zA-Z]+)?)?|-[a-zA-Z]+(?:-[a-zA-Z]+)?(?:\.\d+)?)?\.?$/;
+
+function isAnnexListIndex(parts: readonly string[]): boolean {
+  let started = false;
+  let entries = 0;
+  let titleLines = 0;
+  for (const raw of parts.join('').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (!started) {
+      if (!/^indice\s+allegati$/i.test(line)) return false;
+      started = true;
+      continue;
+    }
+    const heading = annexIndexHeading.exec(line);
+    if (heading?.[1] !== undefined && annexIndexRef.test(heading[1])) {
+      entries += 1;
+      titleLines = 0;
+      continue;
+    }
+    if (entries === 0 || titleLines >= 3) return false;
+    titleLines += 1;
+  }
+  return entries >= 2;
+}
+
 /**
  * Recognize a publication's annex index and distinguish its titles from legal article text. The
  * index takes an attachment position of its own, so its printed entries need not include that number.
  */
 export function isAttachmentIndex(tree: LegalNode): boolean {
+  const textOnly = tree.children.filter((child): child is string => typeof child === 'string');
+  if (textOnly.length === tree.children.length) return isAnnexListIndex(textOnly);
   const firstTitle = tree.children.findIndex((child) => typeof child !== 'string');
-  if (firstTitle < 0) return false;
   const lines = tree.children
     .slice(0, firstTitle)
     .join('')
@@ -437,6 +480,7 @@ export function parseArticleHtml(html: string): LegalNode {
   const tree: LegalNode = { kind: 'document', label: '', children: [] };
   let section = tree;
   let hasArticle = false;
+  let attachmentLabel: string | undefined;
   for (const node of htmlFlow(childNodes)) {
     if (isElement(node)) {
       const id = idOf(node);
@@ -484,11 +528,10 @@ export function parseArticleHtml(html: string): LegalNode {
       if (hasClass(node, 'attachment-just-text')) {
         const parts = plainAttachment(node);
         const firstLine = parts.find((part) => typeof part !== 'string' || part.trim());
-        const label =
-          typeof firstLine === 'string'
-            ? /^allegato\s+\d+\.?$/i.exec(firstLine.trim())?.[0]
-            : undefined;
-        if (label) tree.children.push({ kind: 'annex', label, children: parts });
+        const firstText = typeof firstLine === 'string' ? firstLine.trim() : undefined;
+        if (!attachmentLabel && firstText) attachmentLabel = firstText;
+        const label = firstText ? /^allegato\s+\d+\.?$/i.exec(firstText)?.[0] : undefined;
+        if (label) tree.children.push({ kind: 'annex', label, labelInText: true, children: parts });
         else tree.children.push(...parts);
         hasArticle ||= parts.some((part) => typeof part !== 'string' && part.kind === 'article');
         continue;
@@ -496,11 +539,17 @@ export function parseArticleHtml(html: string): LegalNode {
     }
     section.children.push(...expand([node]));
   }
-  if (
-    !hasArticle &&
-    !tree.children.some((node) => typeof node !== 'string' && node.kind === 'preamble')
-  ) {
-    throw invalidArticle('Normattiva returned unrecognized article HTML.');
+  if (!hasArticle) {
+    if (attachmentLabel) {
+      if (!isAttachmentIndex(tree)) unarticledAnnexLabels.set(tree, attachmentLabel);
+      return tree;
+    }
+    if (tree.children.some((node) => typeof node !== 'string' && node.kind === 'preamble')) {
+      return tree;
+    }
+    const error = invalidArticle('Normattiva returned unrecognized article HTML.');
+    noArticleErrors.add(error);
+    throw error;
   }
   return tree;
 }

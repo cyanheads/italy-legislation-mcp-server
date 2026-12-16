@@ -50,16 +50,128 @@ describe('Normattiva detail', () => {
   });
 
   it.each([
-    ['Atto non trovato.', 'unknown_act'],
+    ['Atto non trovato.', { status: 'not_found', reason: 'unknown_act' }],
     [
       'Articolo non trovato. dataPubblicazioneGazzetta:2000-01-05 codiceRedazionale:000G0001 idArticolo:1',
-      'article_absent',
+      { status: 'not_found', reason: 'article_absent', codiceRedazionale: '000G0001' },
     ],
-  ])('normalizes recognized 404 diagnostic %s', async (message, reason) => {
+  ])('normalizes recognized 404 diagnostic %s', async (message, expected) => {
     const { client } = responses(
       Response.json({ code: '404', data: { message } }, { status: 404 }),
     );
-    await expect(client.detailUrn(urn, signal)).resolves.toEqual({ status: 'not_found', reason });
+    await expect(client.detailUrn(urn, signal)).resolves.toEqual(expected);
+  });
+
+  it('extracts strict codiceRedazionale from 404 diagnostics without leaking it on errors', async () => {
+    const coords = {
+      codiceRedazionale: '23G00044',
+      dataGU: '2023-03-31',
+      idArticolo: 1,
+      sottoArticolo: 1,
+      sottoArticolo1: 0,
+    };
+    const { client } = responses(
+      Response.json(
+        {
+          message:
+            'dataPubblicazioneGazzetta:Thu Apr 13 00:00:00 CEST 2023 codiceRedazionale:23A02179 idArticolo:1 idSottoArticolo:1 idSottoArticolo1:null artP:2',
+          code: null,
+        },
+        { status: 404 },
+      ),
+      Response.json(
+        {
+          message:
+            'dataPubblicazioneGazzetta:Fri Mar 31 00:00:00 CEST 2023 codiceRedazionale:23G00044 idArticolo:1 idSottoArticolo:1 idSottoArticolo1:null flagTipoArticolo:99',
+          code: null,
+        },
+        { status: 404 },
+      ),
+      Response.json(
+        {
+          message: 'dataPubblicazioneGazzetta:2023-04-13 codiceRedazionale: 23a02179, idArticolo:1',
+          code: null,
+        },
+        { status: 404 },
+      ),
+      Response.json({ message: 'Nessun articolo trovato', code: null }, { status: 404 }),
+      Response.json({ message: 'Nessun articolo trovato', code: null }, { status: 404 }),
+      Response.json({ message: '', code: null }, { status: 404 }),
+      ...['23A…', '23A...', '…02179', 'null', '23A-1', ''].map((bad) =>
+        Response.json(
+          {
+            message: `dataPubblicazioneGazzetta:2023-04-13 codiceRedazionale:${bad} idArticolo:1`,
+            code: null,
+          },
+          { status: 404 },
+        ),
+      ),
+      Response.json(
+        { code: '404', message: 'Route missing codiceRedazionale:SECRET99' },
+        { status: 404 },
+      ),
+    );
+    await expect(client.detailUrn(urn, signal)).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+      codiceRedazionale: '23A02179',
+    });
+    await expect(client.detailCoordinates(coords, signal)).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+      codiceRedazionale: '23G00044',
+    });
+    await expect(client.detailUrn(urn, signal)).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+      codiceRedazionale: '23a02179',
+    });
+    await expect(client.detailUrn(urn, signal)).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+    });
+    await expect(client.detailCoordinates(coords, signal)).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+    });
+    await expect(client.detailUrn(urn, signal, { verifiedArticle: true })).resolves.toEqual({
+      status: 'not_found',
+      reason: 'article_absent',
+    });
+    for (let i = 0; i < 6; i++) {
+      const miss = await client.detailUrn(urn, signal);
+      expect(miss).toEqual({ status: 'not_found', reason: 'article_absent' });
+      expect('codiceRedazionale' in miss).toBe(false);
+    }
+    const rejected = await client.detailUrn(urn, signal).catch((error: unknown) => error);
+    expect(rejected).toMatchObject({ data: { reason: 'upstream_rejected' } });
+    expect(String(rejected)).not.toContain('SECRET99');
+    expect(JSON.stringify(rejected)).not.toContain('SECRET99');
+  });
+
+  it('forwards extended coordinates fields (flagTipoArticolo, tipoDettaglio, sottoArticolo1) verbatim', async () => {
+    const payload = {
+      dataGU: '2023-03-31',
+      codiceRedazionale: '23G00044',
+      idArticolo: 416,
+      sottoArticolo: 19,
+      sottoArticolo1: 20,
+      flagTipoArticolo: 2,
+      tipoDettaglio: 'originario' as const,
+    };
+    const act = { titolo: 'Atto', articoloHtml: '<h2 class="article-num-akn">Art. 416</h2>' };
+    const { client, fetch } = responses(Response.json({ data: { atto: act } }));
+    await expect(client.detailCoordinates(payload, signal)).resolves.toEqual({
+      status: 'found',
+      act,
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `${origin}${prefix}/atto/dettaglio-atto`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    );
   });
 
   it('rejects an empty found article and leaves an unrelated 404 as an upstream error', async () => {

@@ -317,6 +317,30 @@ function headers(json = false): Record<string, string> {
   };
 }
 
+const diagnosticStart = /\bdataPubblicazioneGazzetta:/;
+const diagnosticCodeKey = /\bcodiceRedazionale:/;
+const diagnosticArticleKey = /\bidArticolo:/;
+const diagnosticCodeValue = /^[ \t]*([A-Za-z0-9]+)(?=$|[\s,;)]|\.(?!\.))/;
+
+/**
+ * Match Normattiva's 404 article-miss debug string in linear time and extract its
+ * `codiceRedazionale` strictly for internal publication comparison (never surfaced in errors).
+ */
+function parseArticleMissDiagnostic(
+  diagnostic: string,
+): { codiceRedazionale?: string } | undefined {
+  const start = diagnosticStart.exec(diagnostic);
+  if (!start) return undefined;
+  const afterStart = diagnostic.slice(start.index + start[0].length);
+  const codeKey = diagnosticCodeKey.exec(afterStart);
+  if (!codeKey) return undefined;
+  const afterCode = afterStart.slice(codeKey.index + codeKey[0].length);
+  if (!diagnosticArticleKey.test(afterCode)) return undefined;
+  const value = diagnosticCodeValue.exec(afterCode)?.[1];
+  const codiceRedazionale = value && value.toLowerCase() !== 'null' ? value : undefined;
+  return codiceRedazionale ? { codiceRedazionale } : {};
+}
+
 async function readDetail(
   response: Response,
   signal: AbortSignal,
@@ -343,12 +367,17 @@ async function readDetail(
   const envelope = validate(detailEnvelopeSchema, json);
   if (response.status === 404) {
     const diagnostic = envelope.message?.trim() || envelope.data?.message?.trim() || '';
+    const debugMiss = parseArticleMissDiagnostic(diagnostic);
     if (
       (verifiedArticle && blankArticleMissSchema.safeParse(json).success) ||
       /^nessun articolo trovato[.!]?$/i.test(diagnostic) ||
-      /\bdataPubblicazioneGazzetta:.*\bcodiceRedazionale:.*\bidArticolo:/s.test(diagnostic)
+      debugMiss
     ) {
-      return { status: 'not_found', reason: 'article_absent' };
+      return {
+        status: 'not_found',
+        reason: 'article_absent',
+        ...(debugMiss?.codiceRedazionale && { codiceRedazionale: debugMiss.codiceRedazionale }),
+      };
     }
     if (envelope.code === '404' && /^atto non trovato[.!]?$/i.test(diagnostic)) {
       return { status: 'not_found', reason: 'unknown_act' };

@@ -2,6 +2,8 @@
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { parseAkn } from '@/domain/akn.js';
 import { getProvisionTool } from '@/mcp-server/tools/definitions/get-provision.tool.js';
 import { actFromDetail } from '@/services/normattiva/act-from-detail.js';
 import { cacheCurrentExport } from '@/services/normattiva/current-export-cache.js';
@@ -11,18 +13,38 @@ import { readFixture } from '../helpers/fixtures.js';
 const act = { codice_redazionale: '000G0001', data_gu: '2000-01-05' };
 const attachmentIndex =
   '<div class="bodyTesto"><div class="article-div-akn"><span class="attachment-just-text"><br>INDICE GENERALE<br>Allegato 1 - <a href="https://www.normattiva.it/">Codice</a><br>Allegato 2 - Norme<br>INDICE SOMMARIO<br>ALLEGATO 1<br>Art. 1 - Primo articolo<br>Art. 2 - Secondo articolo<br>ALLEGATO 2<br>Art. 1 - Altro articolo</span></div></div>';
-type Answer = Response | Error;
+type Answer = Response | Error | Promise<Response | Error>;
+type BodyExpectation = Record<string, unknown> | ((parsed: Record<string, unknown>) => void);
 const requests: Array<
-  [path: string, response: Answer | (() => Answer), body?: Record<string, unknown>]
+  [
+    path: string,
+    response: Answer | ((signal?: AbortSignal | null) => Answer),
+    body?: BodyExpectation,
+  ]
 > = [];
+const requestErrors: unknown[] = [];
 const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
   const exchange = requests.shift();
-  if (!exchange) throw new Error('Unexpected provision request.');
-  expect(String(url)).toBe(
-    `https://api.normattiva.it/t/normattiva.api/bff-opendata/v1/api/v1${exchange[0]}`,
-  );
-  if (exchange[2]) expect(JSON.parse(String(init?.body))).toMatchObject(exchange[2]);
-  const answer = typeof exchange[1] === 'function' ? exchange[1]() : exchange[1];
+  if (!exchange) {
+    const error = new Error(`Unexpected provision request: ${String(url)}`);
+    requestErrors.push(error);
+    throw error;
+  }
+  try {
+    expect(String(url)).toBe(
+      `https://api.normattiva.it/t/normattiva.api/bff-opendata/v1/api/v1${exchange[0]}`,
+    );
+    if (exchange[2]) {
+      const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (typeof exchange[2] === 'function') exchange[2](parsed);
+      else expect(parsed).toMatchObject(exchange[2]);
+    }
+  } catch (error) {
+    requestErrors.push(error);
+    throw error;
+  }
+  const answer =
+    typeof exchange[1] === 'function' ? await exchange[1](init?.signal) : await exchange[1];
   if (answer instanceof Error) throw answer;
   return answer;
 });
@@ -34,7 +56,10 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  expect(requests.splice(0).map(([path]) => path)).toEqual([]);
+  const unexpected = requestErrors.splice(0);
+  const remaining = requests.splice(0).map(([path]) => path);
+  if (unexpected.length) throw unexpected[0];
+  expect(remaining).toEqual([]);
 });
 
 afterAll(() => {
@@ -414,6 +439,18 @@ it('retains the successful item when verified URN article and annex selectors re
     ['/atto/dettaglio-atto-urn', detail(article('31-ter', comma('1.')))],
     ['/atto/dettaglio-atto-urn', blankMiss()],
     ['/atto/dettaglio-atto-urn', blankMiss()],
+    [
+      '/atto/dettaglio-atto',
+      Response.json(
+        {
+          message:
+            'dataPubblicazioneGazzetta:Wed Jan 05 00:00:00 CET 2000 codiceRedazionale:000G0001 idArticolo:9999 idSottoArticolo:1 idSottoArticolo1:null flagTipoArticolo:1',
+          code: null,
+        },
+        { status: 404 },
+      ),
+      { codiceRedazionale: '000G0001', idArticolo: 9999, flagTipoArticolo: 1 },
+    ],
   );
   expect(
     (
@@ -669,9 +706,17 @@ it('reads the first article of an attachment printed under a lower number than i
 
 it('explains attachment numbering when an annex the caller chose lacks the article', async () => {
   discoverCpa();
+  const cpaMiss = (idArticolo: number, annex: number) =>
+    Response.json(
+      {
+        message: `dataPubblicazioneGazzetta:Wed Jul 07 00:00:00 CEST 2010 codiceRedazionale:${cpa.codice_redazionale} idArticolo:${idArticolo} idSottoArticolo:1 idSottoArticolo1:null artP:${annex}`,
+        code: null,
+      },
+      { status: 404 },
+    );
   requests.push(
-    ['/atto/dettaglio-atto-urn', absentArticle()],
-    ['/atto/dettaglio-atto-urn', absentArticle()],
+    ['/atto/dettaglio-atto-urn', cpaMiss(31, 1)],
+    ['/atto/dettaglio-atto-urn', cpaMiss(999, 2)],
     ['/atto/dettaglio-atto-urn', absentArticle()],
   );
   const result = await provision({
@@ -686,9 +731,11 @@ it('explains attachment numbering when an annex the caller chose lacks the artic
   expect(chosen).toMatch(/order of the act's attachments/);
   expect(chosen).toContain('retry with annex 2');
   expect(chosen).toContain('italylaw_get_act');
+  expect(chosen).toContain('amending acts that changed the text');
+  expect(chosen).not.toContain('for validity dates');
   for (const guidance of [codeAnnex, mainText]) {
     expect(guidance).toBe(
-      'Call italylaw_get_act for the article outline or italylaw_list_versions for validity dates.',
+      'Call italylaw_get_act for the article outline or italylaw_list_versions for the amending acts that changed the text.',
     );
   }
 });
@@ -740,7 +787,6 @@ it.each([
     'wrong annex',
     detail('<span class="attachment-just-text">Allegato 2<br>Art. 90<br>1. Testo.</span>'),
   ],
-  ['malformed HTML', detail('<p>Risposta senza articolo.</p>')],
   ['malformed index validity', detail(attachmentIndex, '20241301')],
   [
     'partial index fingerprint',
@@ -750,7 +796,7 @@ it.each([
   ],
 ] as const)('rejects a %s for an annex article request', async (_case, response) => {
   discover();
-  requests.push(['/atto/dettaglio-atto-urn', response]);
+  requests.push(['/atto/dettaglio-atto', response, { idArticolo: 90, flagTipoArticolo: 1 }]);
   expect(await provision({ provisions: [{ article: '90', annex: 1 }] })).toMatchObject({
     isError: true,
     data: { error: { data: { reason: 'unexpected_upstream_response' } } },
@@ -1313,12 +1359,13 @@ it('tells no-URN callers to wait for entry into force rather than request a late
     results: [{ status: 'not_found', reason: 'not_yet_in_force', valid_from: '2026-12-18' }],
   });
   const [guidance] = guidances(result.data);
-  expect(guidance).toMatch(/Repeat the call without a date on or after 2026-12-18 \(Rome date\)/);
+  expect(guidance).toMatch(/repeat the call without a date on or after 2026-12-18 \(Rome date\)/i);
+  expect(guidance).toContain('original to true');
   expect(guidance).toContain(decreeActUrl);
-  expect(guidance).not.toMatch(/as_of|original|italylaw_get_act/);
+  expect(guidance).not.toMatch(/as_of|italylaw_get_act/);
 });
 
-it('tells no-URN callers who ask before publication to read the current text without as_of', async () => {
+it('tells no-URN callers who ask before publication to read current or original text without as_of', async () => {
   setClockAtLeast('2026-12-06T12:00:00Z');
   requests.push(['/ricerca/avanzata', searchRow(decreeRow)]);
   const result = await provision({ act: decree, provisions: ['art. 1'], as_of: '2026-12-01' });
@@ -1327,6 +1374,8 @@ it('tells no-URN callers who ask before publication to read the current text wit
   });
   const [guidance] = guidances(result.data);
   expect(guidance).toMatch(/published on 2026-12-03\b.*without a date/);
+  expect(guidance).toContain('current and original forms');
+  expect(guidance).toContain('original to true');
   expect(guidance).not.toContain('as_of');
   expect(requests).toHaveLength(0);
 });
@@ -1355,8 +1404,9 @@ it.each(['2026-12-18', '2026-12-25'])(
     });
     for (const guidance of guidances(batch.data).slice(0, 3)) {
       expect(guidance).toContain('enters into force on 2026-12-18');
+      expect(guidance).toContain('original to true');
       expect(guidance).toContain(decreeActUrl);
-      expect(guidance).not.toMatch(/as_of|original|italylaw_get_act/);
+      expect(guidance).not.toMatch(/as_of|italylaw_get_act/);
     }
 
     queueDecreeOutline();
@@ -1462,10 +1512,14 @@ it.each<
   ]
 >([
   [
-    'the original text of an act without a URN',
+    'the original text of a leading-zero article on an act without a URN',
     () => [['/ricerca/avanzata', searchRow(decreeRow)]],
-    { act: decree, provisions: ['art. 1'], original: true },
-    { guidance: expect.stringContaining('original text cannot be read') },
+    { act: decree, provisions: ['art. 01'], original: true },
+    {
+      guidance: expect.stringMatching(
+        /could not read this address in its original form via coordinates/,
+      ),
+    },
     false,
   ],
   [
@@ -1483,18 +1537,22 @@ it.each<
       ],
     ],
     { act: decree, provisions: ['art. 1'], as_of: '2026-12-04' },
-    { guidance: expect.stringContaining('text in force on the requested date cannot be read') },
+    {
+      guidance: expect.stringMatching(
+        /current and original forms.*text in force on the requested date cannot be read.*original to true/,
+      ),
+    },
     false,
   ],
   [
-    "today's annex article of an act without a URN",
+    "today's leading-zero annex article of an act without a URN",
     () => [['/ricerca/avanzata', searchRow(decreeRow)]],
-    { act: decree, provisions: [{ article: '1', annex: 1 }] },
+    { act: decree, provisions: [{ article: '01', annex: 1 }] },
     { guidance: expect.stringContaining('pass the path that holds the provision as part') },
     true,
   ],
   [
-    "today's annex article of an act no export can be requested for",
+    "today's leading-zero annex article of an act no export can be requested for",
     () => [
       [
         '/ricerca/avanzata',
@@ -1507,28 +1565,28 @@ it.each<
         }),
       ],
     ],
-    { act: decree, provisions: [{ article: '1', annex: 1 }] },
+    { act: decree, provisions: [{ article: '01', annex: 1 }] },
     { guidance: expect.stringContaining('could not return this address') },
     false,
   ],
   [
-    'the original text of a regio decreto-legge, whose URN only links',
+    'the original text of a leading-zero article on a regio decreto-legge, whose URN only links',
     () => [['/ricerca/avanzata', searchRow(rdlRow)]],
-    { act: rdl, provisions: ['art. 17'], original: true },
+    { act: rdl, provisions: ['art. 017'], original: true },
     {
       normattiva_url:
-        'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:regio.decreto.legge:1938-10-17;1578~art17@originale',
+        'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:regio.decreto.legge:1938-10-17;1578~art017@originale',
       guidance: expect.stringMatching(
-        /original text cannot be read .* normattiva_url, which keeps the requested version/,
+        /could not read this address in its original form via coordinates\. Open the official Normattiva reference in normattiva_url, which keeps the requested version/,
       ),
     },
     false,
   ],
   [
-    "today's annex article of a regio decreto-legge",
+    "today's leading-zero annex article of a regio decreto-legge",
     () => [['/ricerca/avanzata', searchRow(rdlRow)]],
-    { act: rdl, provisions: [{ article: '1', annex: 1 }] },
-    { normattiva_url: expect.stringContaining(';1578:1~art1!vig=') },
+    { act: rdl, provisions: [{ article: '01', annex: 1 }] },
+    { normattiva_url: expect.stringContaining(';1578:1~art01!vig=') },
     true,
   ],
   [
@@ -1704,9 +1762,9 @@ it('answers a refused dated read from the current form only when its validity co
 
 it('ends with the caller when they cancel while a refused read is being recovered', async () => {
   const caller = new AbortController();
+  // The prior test opened the URN cooldown, so this single probe reset immediately triggers refusal recovery.
   requests.push(
     ['/ricerca/avanzata', searchRow(dpcm2013Row)],
-    ['/atto/dettaglio-atto-urn', connectionReset()],
     ['/atto/dettaglio-atto-urn', connectionReset()],
     [
       '/atto/dettaglio-atto',
@@ -1766,6 +1824,1535 @@ it("keeps the rest of today's batch when the connection resets on both routes", 
     unprocessed: [],
   });
   await vi.advanceTimersByTimeAsync(200_000);
+});
+
+const fixtureJson = (name: string) => verbatimJson(readFixture(name));
+const htmlDetail = (
+  meta: Record<string, unknown>,
+  articoloHtml: string,
+  start?: string,
+  end = '99999999',
+) =>
+  Response.json({
+    data: {
+      atto: {
+        ...meta,
+        articoloHtml,
+        ...(start !== undefined && {
+          articoloDataInizioVigenza: start,
+          articoloDataFineVigenza: end,
+        }),
+      },
+    },
+  });
+const missingDiagnostic = (code: string, idArticolo: number, field: string, annex: number) =>
+  Response.json(
+    {
+      message: `dataPubblicazioneGazzetta:Fri Mar 31 00:00:00 CEST 2023 codiceRedazionale:${code} idArticolo:${idArticolo} idSottoArticolo:1 idSottoArticolo1:null ${field}:${annex}`,
+      code: null,
+    },
+    { status: 404 },
+  );
+const noArticleFound404 = () =>
+  Response.json({ message: 'Nessun articolo trovato', code: null }, { status: 404 });
+const expectedArticleAbsent =
+  'Call italylaw_get_act for the article outline or italylaw_list_versions for the amending acts that changed the text.';
+
+const cpRow = {
+  codiceRedazionale: '030U1398',
+  dataGU: '1930-10-26',
+  numeroGU: '251',
+  denominazioneAtto: 'REGIO DECRETO',
+  descrizioneAtto: 'REGIO DECRETO 19 ottobre 1930, n. 1398',
+  dataEmanazione: '1930-10-19',
+  numeroProvvedimento: '1398',
+  titoloAtto: 'Codice penale',
+};
+const cpcRow = {
+  codiceRedazionale: '040U1443',
+  dataGU: '1940-10-28',
+  numeroGU: '253',
+  denominazioneAtto: 'REGIO DECRETO',
+  descrizioneAtto: 'REGIO DECRETO 28 ottobre 1940, n. 1443',
+  dataEmanazione: '1940-10-28',
+  numeroProvvedimento: '1443',
+  titoloAtto: 'Codice di procedura civile',
+};
+const ccRow = {
+  codiceRedazionale: '042U0262',
+  dataGU: '1942-04-04',
+  numeroGU: '79',
+  denominazioneAtto: 'REGIO DECRETO',
+  descrizioneAtto: 'REGIO DECRETO 16 marzo 1942, n. 262',
+  dataEmanazione: '1942-03-16',
+  numeroProvvedimento: '262',
+  titoloAtto: 'Codice civile',
+};
+const dlgs259Row = {
+  codiceRedazionale: '003G0280',
+  dataGU: '2003-09-15',
+  numeroGU: '214',
+  denominazioneAtto: 'DECRETO LEGISLATIVO',
+  descrizioneAtto: 'DECRETO LEGISLATIVO 1 agosto 2003, n. 259',
+  dataEmanazione: '2003-08-01',
+  numeroProvvedimento: '259',
+  titoloAtto: 'Codice delle comunicazioni elettroniche',
+};
+const dlgs174Row = {
+  codiceRedazionale: '16G00187',
+  dataGU: '2016-09-07',
+  numeroGU: '209',
+  denominazioneAtto: 'DECRETO LEGISLATIVO',
+  descrizioneAtto: 'DECRETO LEGISLATIVO 26 agosto 2016, n. 174',
+  dataEmanazione: '2016-08-26',
+  numeroProvvedimento: '174',
+  titoloAtto: 'Codice di giustizia contabile',
+};
+const dlgs81Row = {
+  codiceRedazionale: '008G0104',
+  dataGU: '2008-04-30',
+  numeroGU: '101',
+  denominazioneAtto: 'DECRETO LEGISLATIVO',
+  descrizioneAtto: 'DECRETO LEGISLATIVO 9 aprile 2008, n. 81',
+  dataEmanazione: '2008-04-09',
+  numeroProvvedimento: '81',
+  titoloAtto: 'Sicurezza sul lavoro',
+};
+const dlgs206Row = {
+  codiceRedazionale: '005G0232',
+  dataGU: '2005-10-08',
+  numeroGU: '235',
+  denominazioneAtto: 'DECRETO LEGISLATIVO',
+  descrizioneAtto: 'DECRETO LEGISLATIVO 6 settembre 2005, n. 206',
+  dataEmanazione: '2005-09-06',
+  numeroProvvedimento: '206',
+  titoloAtto: 'Codice del consumo',
+};
+const rdl1933Row = {
+  codiceRedazionale: '033U1578',
+  dataGU: '1933-12-05',
+  numeroGU: '281',
+  denominazioneAtto: 'REGIO DECRETO-LEGGE',
+  descrizioneAtto: 'REGIO DECRETO-LEGGE 27 novembre 1933, n. 1578',
+  dataEmanazione: '1933-11-27',
+  numeroProvvedimento: '1578',
+  titoloAtto: 'Ordinamento delle professioni di avvocato e procuratore',
+};
+const dm224Row = {
+  codiceRedazionale: '26G00234',
+  dataGU: '2026-12-03',
+  numeroGU: '282',
+  denominazioneAtto: 'DECRETO',
+  descrizioneAtto: 'DECRETO 21 ottobre 2026, n. 224',
+  dataEmanazione: '2026-10-21',
+  numeroProvvedimento: '224',
+  titoloAtto: 'Macchine agricole desilatrici',
+};
+const l241Row = {
+  codiceRedazionale: '090G0294',
+  dataGU: '1990-08-18',
+  numeroGU: '192',
+  denominazioneAtto: 'LEGGE',
+  descrizioneAtto: 'LEGGE 7 agosto 1990, n. 241',
+  dataEmanazione: '1990-08-07',
+  numeroProvvedimento: '241',
+  titoloAtto: 'Procedimento amministrativo',
+};
+
+const cpaDetail = (articoloHtml: string) =>
+  htmlDetail(
+    {
+      titolo: 'DECRETO LEGISLATIVO 2 luglio 2010, n. 104',
+      codiceRedazionale: cpa.codice_redazionale,
+      dataGU: cpa.data_gu,
+    },
+    articoloHtml,
+    '20111208',
+  );
+
+it('shifts printed allegato 1-4 of D.Lgs. 104/2010 to attachments 2-5 without notices and without double-shifting', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  discoverCpa();
+  requests.push([
+    '/atto/dettaglio-atto',
+    fixtureJson('normattiva-dlgs104-2010-annex3-art13-coords.json'),
+    { codiceRedazionale: cpa.codice_redazionale, idArticolo: 13, flagTipoArticolo: 3 },
+  ]);
+  const embedded = await provision({ act: 'art. 13, allegato 2, D.Lgs. 2 luglio 2010, n. 104' });
+  expect(embedded.isError).not.toBe(true);
+  expect(embedded.data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '13', annex: 3 },
+        label: 'Art. 13',
+        text_markdown: expect.stringContaining('Processo telematico'),
+      },
+    ],
+    notices: [],
+  });
+  const embeddedAddress = (
+    embedded.data as { results: Array<{ address: Record<string, unknown> }> }
+  ).results[0]?.address;
+  expect(Object.hasOwn(embeddedAddress ?? {}, 'printedAnnex')).toBe(false);
+  expect(
+    Object.keys(
+      (JSON.parse(embedded.text) as { results: Array<{ address: Record<string, unknown> }> })
+        .results[0]?.address ?? {},
+    ).toSorted(),
+  ).toEqual(['annex', 'article']);
+
+  discoverCpa();
+  requests.push(
+    [
+      '/atto/dettaglio-atto',
+      cpaDetail('<span class="attachment-just-text">Art. 7<br>1. Giurisdizione.</span>'),
+      { idArticolo: 7, flagTipoArticolo: 2 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs104-2010-annex3-art1-coords.json'),
+      { idArticolo: 1, flagTipoArticolo: 3 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      cpaDetail(
+        '<span class="attachment-just-text">ALLEGATO 3<br>Art. 1<br>1. Transitorie.</span>',
+      ),
+      { idArticolo: 1, flagTipoArticolo: 4 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      cpaDetail(
+        '<span class="attachment-just-text">ALLEGATO 4<br>Art. 1<br>1. Abrogazioni.</span>',
+      ),
+      { idArticolo: 1, flagTipoArticolo: 5 },
+    ],
+  );
+  const allFour = await provision({
+    act: cpa,
+    provisions: [
+      'art. 7, allegato 1',
+      'art. 1, all. 2',
+      'art. 13, allegato 2',
+      'art. 1, allegato 3',
+      'art. 1, allegato 4',
+    ],
+  });
+  expect(allFour.data).toMatchObject({
+    results: [
+      { status: 'found', address: { article: '7', annex: 2 } },
+      {
+        status: 'found',
+        address: { article: '1', annex: 3 },
+        text_markdown: expect.stringContaining('Registro generale dei ricorsi'),
+      },
+      { status: 'found', address: { article: '13', annex: 3 } },
+      { status: 'found', address: { article: '1', annex: 4 } },
+      { status: 'found', address: { article: '1', annex: 5 } },
+    ],
+    notices: [],
+  });
+
+  // Inherited printedAnnex from act applies to selectors without annex, never to an explicit structured annex.
+  discoverCpa();
+  const inherited = await provision({
+    act: 'allegato 2, D.Lgs. 2 luglio 2010, n. 104',
+    provisions: ['art. 13', { article: '1' }, { article: '13', annex: 3 }],
+  });
+  expect(inherited.data).toMatchObject({
+    results: [
+      { status: 'found', address: { article: '13', annex: 3 } },
+      { status: 'found', address: { article: '1', annex: 3 } },
+      { status: 'found', address: { article: '13', annex: 3 } },
+    ],
+    notices: [],
+  });
+
+  // Explicit allegato 2 on c.p.a. shifts to 3; bare c.p.a., structured annex, and URN :2 do not shift.
+  discoverCpa();
+  expect((await provision({ act: 'art. 13, allegato 2 c.p.a.' })).data).toMatchObject({
+    results: [{ status: 'found', address: { article: '13', annex: 3 } }],
+    notices: [],
+  });
+
+  discoverCpa();
+  expect(
+    (await provision({ act: 'c.p.a.', provisions: ['art. 13, allegato 2'] })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', address: { article: '13', annex: 3 } }],
+    notices: [],
+  });
+
+  discoverCpa();
+  requests.push([
+    '/atto/dettaglio-atto',
+    cpaDetail('<span class="attachment-just-text">Art. 13<br>1. Competenza territoriale.</span>'),
+    { idArticolo: 13, flagTipoArticolo: 2 },
+  ]);
+  expect((await provision({ act: 'art. 13 c.p.a.' })).data).toMatchObject({
+    results: [{ status: 'found', address: { article: '13', annex: 2 } }],
+    notices: [],
+  });
+
+  discoverCpa();
+  expect(
+    (await provision({ act: 'urn:nir:stato:decreto.legislativo:2010-07-02;104:2~art13' })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', address: { article: '13', annex: 2 } }],
+    notices: [],
+  });
+
+  discoverCpa();
+  expect(
+    (await provision({ act: cpa, provisions: [{ article: '13', annex: 2 }] })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', address: { article: '13', annex: 2 } }],
+    notices: [],
+  });
+
+  // Shifted article_absent omits the retry-with-annex-N+1 advice.
+  discoverCpa();
+  requests.push([
+    '/atto/dettaglio-atto',
+    missingDiagnostic(cpa.codice_redazionale, 999, 'flagTipoArticolo', 3),
+    { idArticolo: 999, flagTipoArticolo: 3 },
+  ]);
+  const shiftedMiss = await provision({
+    act: 'art. 999, allegato 2, D.Lgs. 2 luglio 2010, n. 104',
+  });
+  expect(shiftedMiss.data).toMatchObject({
+    results: [
+      {
+        status: 'not_found',
+        reason: 'article_absent',
+        address: { article: '999', annex: 3 },
+        guidance: expectedArticleAbsent,
+      },
+    ],
+    notices: [],
+  });
+
+  // allegato 0 stays rejected without shifting or upstream calls.
+  expect(await provision({ act: cpa, provisions: ['art. 1, allegato 0'] })).toMatchObject({
+    isError: true,
+    data: { error: { data: { reason: 'invalid_selection' } } },
+  });
+  expect((await provision({ act: 'art. 1, allegato 0, D.Lgs. 104/2010' })).data).toMatchObject({
+    found: false,
+    reason: 'unrecognized_citation',
+  });
+});
+
+it('emits deduplicated printed-annex notices for acts without a recorded offset, including cached reads', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  const dlgs174Meta = {
+    titolo: 'DECRETO LEGISLATIVO 26 agosto 2016, n. 174',
+    codiceRedazionale: dlgs174Row.codiceRedazionale,
+    dataGU: dlgs174Row.dataGU,
+  };
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dlgs174Row)],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        dlgs174Meta,
+        '<span class="attachment-just-text">Art. 13<br>1. Disposizione.</span>',
+        '20161007',
+      ),
+      { codiceRedazionale: '16G00187', idArticolo: 13, flagTipoArticolo: 2 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs174-2016-annex2-art1-coords.json'),
+      { codiceRedazionale: '16G00187', idArticolo: 1, flagTipoArticolo: 2 },
+    ],
+  );
+  const first = await provision({
+    act: 'D.Lgs. 174/2016',
+    provisions: ['art. 13, allegato 2', 'art. 1, all. 2'],
+  });
+  const firstNotices = (first.data as { notices: string[] }).notices;
+  expect(firstNotices).toHaveLength(1);
+  expect(firstNotices[0]).toContain(
+    'No printed-annex offset is recorded for DECRETO LEGISLATIVO 26 agosto 2016, n. 174; allegato 2 was treated as attachment position 2',
+  );
+  expect(firstNotices[0]).toContain('ALLEGATO 2');
+
+  // Cached article read retains the printed ALLEGATO 2 notice with zero detail calls.
+  requests.push(['/ricerca/avanzata', searchRow(dlgs174Row)]);
+  const cached = await provision({ act: 'D.Lgs. 174/2016', provisions: ['art. 1, allegato 2'] });
+  expect((cached.data as { notices: string[] }).notices).toEqual(firstNotices);
+
+  // Unheaded-only batch emits the base notice without a printed ALLEGATO heading.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dlgs174Row)],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        dlgs174Meta,
+        '<span class="attachment-just-text">Art. 13<br>1. Altra norma.</span>',
+        '20161007',
+      ),
+      { codiceRedazionale: '16G00187', idArticolo: 13, flagTipoArticolo: 3 },
+    ],
+  );
+  const unheaded = await provision({ act: 'D.Lgs. 174/2016', provisions: ['art. 13, allegato 3'] });
+  expect((unheaded.data as { notices: string[] }).notices).toEqual([
+    'No printed-annex offset is recorded for DECRETO LEGISLATIVO 26 agosto 2016, n. 174; allegato 3 was treated as attachment position 3.',
+  ]);
+
+  // Structured annex emits no position-assumption notice.
+  requests.push(['/ricerca/avanzata', searchRow(dlgs174Row)]);
+  expect(
+    (await provision({ act: 'D.Lgs. 174/2016', provisions: [{ article: '1', annex: 2 }] })).data,
+  ).toMatchObject({ notices: [] });
+});
+
+it('renders unarticled annexes, INDICE ALLEGATI, and item-level unsupported_address without aborting batches', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  const dlgs81Meta = {
+    titolo: 'DECRETO LEGISLATIVO 9 aprile 2008, n. 81',
+    tipoProvvedimentoCodice: 'PLL',
+    tipoProvvedimentoDescrizione: 'DECRETO LEGISLATIVO',
+    numeroProvvedimento: 81,
+    annoProvvedimento: 2008,
+    meseProvvedimento: 4,
+    giornoProvvedimento: 9,
+    annoGU: 2008,
+    meseGU: 4,
+    giornoGU: 30,
+    numeroGU: 101,
+  };
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dlgs81Row)],
+    ['/atto/dettaglio-atto', htmlDetail(dlgs81Meta, article('5', comma('1.')), '20080515')],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(dlgs81Meta, readFixture('normattiva-dlgs81-2008-annex1-art1.html'), '20211221'),
+      { idArticolo: 1, flagTipoArticolo: 1 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(dlgs81Meta, readFixture('normattiva-dlgs81-2008-annex1-art2.html'), '20241001'),
+      { idArticolo: 2, flagTipoArticolo: 1 },
+    ],
+  );
+  const dlgs81Batch = await provision({
+    act: 'D.Lgs. 81/2008',
+    provisions: [
+      'art. 5',
+      { article: '1', annex: 1 },
+      { article: '1', annex: 1, comma: '1' },
+      { article: '2', annex: 1 },
+    ],
+  });
+  expect(dlgs81Batch.isError).not.toBe(true);
+  const dlgs81Results = (dlgs81Batch.data as { results: Array<Record<string, unknown>> }).results;
+  expect(dlgs81Results[0]).toMatchObject({ status: 'found', address: { article: '5' } });
+  expect(dlgs81Results[1]).toMatchObject({
+    status: 'found',
+    address: { article: '1', annex: 1 },
+    label: 'ALLEGATO I',
+    text_source: 'article',
+    valid_from: '2021-12-21',
+    valid_to: null,
+    scheduled: false,
+  });
+  const allegatoIText = String(dlgs81Results[1]?.text_markdown);
+  expect(allegatoIText.startsWith('ALLEGATO I\n\n')).toBe(true);
+  expect(allegatoIText).not.toMatch(/^ALLEGATO I\s+ALLEGATO I/);
+  expect(allegatoIText).toContain('FATTISPECIE');
+  expect(dlgs81Results[2]).toMatchObject({
+    status: 'unsupported_address',
+    address: { article: '1', annex: 1, comma: '1' },
+    guidance: expect.stringContaining('omit comma and letter'),
+  });
+  expect(dlgs81Results[3]).toMatchObject({
+    status: 'unsupported_address',
+    address: { article: '2', annex: 1 },
+    normattiva_url: expect.stringContaining(';81:1~art2!vig='),
+  });
+
+  // outline: true on a cached unarticled annex returns commi: [] with unnumberedOutlineGuidance.
+  requests.push(['/ricerca/avanzata', searchRow(dlgs81Row)]);
+  expect(
+    (
+      await provision({
+        act: 'D.Lgs. 81/2008',
+        provisions: [{ article: '1', annex: 1 }],
+        outline: true,
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'outline',
+        label: 'ALLEGATO I',
+        commi: [],
+        guidance: expect.stringContaining('No addressable comma labels could be verified'),
+        normattiva_url: expect.stringContaining(';81:1~art1!vig='),
+      },
+    ],
+  });
+
+  // Dated Allegato II-septies (> 12 KB) returns found (not collapsed to outline) without duplicating label.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dlgs206Row)],
+    [
+      '/atto/dettaglio-atto-urn',
+      htmlDetail(
+        {
+          titolo: 'DECRETO LEGISLATIVO 6 settembre 2005, n. 206',
+          tipoProvvedimentoCodice: 'PLL',
+          tipoProvvedimentoDescrizione: 'DECRETO LEGISLATIVO',
+          numeroProvvedimento: 206,
+          annoProvvedimento: 2005,
+          meseProvvedimento: 9,
+          giornoProvvedimento: 6,
+          annoGU: 2005,
+          meseGU: 10,
+          giornoGU: 8,
+          numeroGU: 235,
+        },
+        readFixture('normattiva-dlgs206-2005-annex2-art1septies-20261205.html'),
+        '20261022',
+        '20261205',
+      ),
+      { urn: 'urn:nir:stato:decreto.legislativo:2005-09-06;206:2~art1septies!vig=2026-12-05' },
+    ],
+    ['/ricerca/avanzata', searchRow(dlgs206Row)],
+  );
+  const dlgs206 = await provision({
+    act: 'codice del consumo',
+    provisions: [{ article: '1', suffix: 'septies', annex: 2 }],
+    as_of: '2026-12-05',
+  });
+  expect(dlgs206.isError).not.toBe(true);
+  const septies = (dlgs206.data as { results: Array<Record<string, unknown>> }).results[0];
+  expect(septies).toMatchObject({
+    status: 'found',
+    label: 'Allegato II-septies',
+    text_source: 'article',
+    valid_from: '2026-10-22',
+    valid_to: '2026-12-05',
+    scheduled: false,
+  });
+  const septiesText = String(septies?.text_markdown);
+  expect(septiesText.length).toBeGreaterThan(12_000);
+  expect(septiesText.startsWith('Allegato II-septies\n\n')).toBe(true);
+  expect(septiesText).not.toMatch(/^Allegato II-septies\s+Allegato II-septies/);
+
+  // D.Lgs. 36/2023 mixed batch: art. 50 found + INDICE ALLEGATI suggests annex 2.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto', verbatimJson(capturedDlgs36Art50Coords), { idArticolo: 50 }],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        {
+          titolo: 'DECRETO LEGISLATIVO 31 marzo 2023, n. 36',
+          codiceRedazionale: '23G00044',
+          dataGU: '2023-03-31',
+        },
+        readFixture('normattiva-dlgs36-2023-annex1-art1.html'),
+        '20230401',
+      ),
+      { idArticolo: 1, flagTipoArticolo: 1 },
+    ],
+  );
+  const dlgs36Index = await provision({
+    act: 'D.Lgs. 36/2023',
+    provisions: ['art. 50', { article: '1', annex: 1 }],
+  });
+  expect(dlgs36Index.data).toMatchObject({
+    results: [
+      { status: 'found', address: { article: '50' } },
+      {
+        status: 'unsupported_address',
+        address: { article: '1', annex: 1 },
+        guidance: expect.stringMatching(/attachment index.*annex 2/),
+      },
+    ],
+  });
+
+  // Malformed HTML and preamble-only HTML return item-level unsupported_address; neighboring items survive.
+  discover();
+  requests.push(
+    [
+      '/atto/dettaglio-atto',
+      detail('<p>Risposta senza articolo.</p>'),
+      { idArticolo: 90, flagTipoArticolo: 1 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      detail(
+        '<h2 class="preamble-title-akn">Preambolo</h2><p>Solo preambolo.</p><h2 class="preamble-end-akn"></h2>',
+      ),
+      { idArticolo: 1, flagTipoArticolo: 2 },
+    ],
+    ['/atto/dettaglio-atto', detail(article('91', comma('1.'))), { idArticolo: 91 }],
+  );
+  expect(
+    (
+      await provision({
+        provisions: [{ article: '90', annex: 1 }, { article: '1', annex: 2 }, 'art. 91'],
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'unsupported_address',
+        address: { article: '90', annex: 1 },
+        normattiva_url: expect.stringContaining(';1:1~art90!vig='),
+      },
+      { status: 'unsupported_address', address: { article: '1', annex: 2 } },
+      { status: 'found', address: { article: '91' } },
+    ],
+  });
+
+  // No-article higher printed Arabic annex stays a call-level unexpected_upstream_response.
+  discover();
+  requests.push([
+    '/atto/dettaglio-atto',
+    detail('<span class="attachment-just-text">Allegato 2<br>Tabella tecnica.</span>'),
+    { idArticolo: 1, flagTipoArticolo: 1 },
+  ]);
+  expect(await provision({ provisions: [{ article: '1', annex: 1 }] })).toMatchObject({
+    isError: true,
+    data: { error: { data: { reason: 'unexpected_upstream_response' } } },
+  });
+
+  // Arabic unarticled annex ALLEGATO 1 does not duplicate its label and emits the printed-heading notice.
+  discover();
+  requests.push([
+    '/atto/dettaglio-atto',
+    detail('<span class="attachment-just-text">ALLEGATO 1<br>Tabella tecnica.</span>'),
+    { idArticolo: 1, flagTipoArticolo: 1 },
+  ]);
+  const arabic = await provision({ provisions: ['art. 1, allegato 1'] });
+  const arabicItem = (arabic.data as { results: Array<Record<string, unknown>> }).results[0];
+  expect(arabicItem).toMatchObject({
+    status: 'found',
+    label: 'ALLEGATO 1',
+    text_markdown: 'ALLEGATO 1\nTabella tecnica.',
+  });
+  expect((arabic.data as { notices: string[] }).notices[0]).toContain('ALLEGATO 1');
+});
+
+it('reads D.Lgs. 36/2023 annexes via flagTipoArticolo, falls back on unconfirmed URN misses, and gates N+1 advice', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  // Current-date annex read via coordinates.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs36-2023-annex2-art1-coords.json'),
+      { codiceRedazionale: '23G00044', idArticolo: 1, flagTipoArticolo: 2 },
+    ],
+  );
+  expect(
+    (await provision({ act: dlgs36, provisions: [{ article: '1', annex: 2 }] })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', valid_from: '2024-12-31', valid_to: null, label: 'Articolo 1.' }],
+  });
+
+  // Dated URN 404 naming another publication (23A02179) falls back once to coordinates.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', missingDiagnostic('23A02179', 1, 'artP', 2)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs36-2023-annex2-art1-coords.json'),
+      { codiceRedazionale: '23G00044', idArticolo: 1, flagTipoArticolo: 2 },
+    ],
+  );
+  expect(
+    (
+      await provision({
+        act: dlgs36,
+        provisions: [{ article: '1', annex: 2 }],
+        as_of: '2025-01-01',
+      })
+    ).data,
+  ).toMatchObject({ results: [{ status: 'found', valid_from: '2024-12-31' }] });
+
+  // Dated URN blank 404 -> coordinates returns text excluding as_of -> unsupported_address with link.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+    ['/atto/dettaglio-atto', fixtureJson('normattiva-dlgs36-2023-annex2-art1-coords.json')],
+  );
+  expect(
+    (
+      await provision({
+        act: dlgs36,
+        provisions: [{ article: '1', annex: 2 }],
+        as_of: '2024-06-01',
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'unsupported_address',
+        normattiva_url: expect.stringContaining(';36:2~art1!vig=2024-06-01'),
+      },
+    ],
+  });
+
+  // Original URN "Nessun articolo trovato" 404 falls back to coordinates with tipoDettaglio: 'originario'.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', noArticleFound404()],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs36-2023-annex2-art1-orig.json'),
+      (body) => {
+        expect(body).toMatchObject({
+          codiceRedazionale: '23G00044',
+          idArticolo: 1,
+          flagTipoArticolo: 2,
+          tipoDettaglio: 'originario',
+        });
+        expect(body).not.toHaveProperty('dataVigenza');
+      },
+    ],
+  );
+  expect(
+    (await provision({ act: dlgs36, provisions: [{ article: '1', annex: 2 }], original: true }))
+      .data,
+  ).toMatchObject({
+    results: [{ status: 'found', valid_from: '2023-04-01', valid_to: '2024-12-30' }],
+  });
+
+  // Own-publication 404 suggests N+1; unconfirmed miss (after coords failure or leading-zero without coords) omits N+1 and honors currentFormFailed.
+  requests.push(
+    ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
+    ['/atto/dettaglio-atto-urn', missingDiagnostic('23G00044', 1, 'artP', 99)],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+    [
+      '/atto/dettaglio-atto',
+      new Response('', { status: 403 }),
+      { idArticolo: 1, flagTipoArticolo: 20 },
+    ],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+    ['/atto/dettaglio-atto-urn', absentArticle()],
+  );
+  const misses = await provision({
+    act: dlgs36,
+    provisions: [
+      { article: '1', annex: 99 },
+      { article: '1', annex: 20 },
+      { article: '1', annex: 21 },
+      { article: '01', annex: 22 },
+    ],
+    as_of: '2025-01-01',
+  });
+  const [ownGuidance, failedCoordsGuidance, skippedCoordsGuidance, leadingZeroGuidance] = guidances(
+    misses.data,
+  );
+  expect(ownGuidance).toContain('retry with annex 100');
+  for (const unconfirmed of [failedCoordsGuidance, skippedCoordsGuidance, leadingZeroGuidance]) {
+    expect(unconfirmed).toBe(expectedArticleAbsent);
+    expect(unconfirmed).not.toContain('retry with annex');
+  }
+});
+
+it('reads original text and higher-ordinal suffixes via coordinates for R.D.L., DCT, and L. 241/1990', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  // R.D.L. 1578/1933 art. 17 original via coordinates.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(rdl1933Row)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-rdl1578-1933-art17-orig.json'),
+      (body) => {
+        expect(body).toMatchObject({
+          codiceRedazionale: '033U1578',
+          idArticolo: 17,
+          sottoArticolo: 1,
+          sottoArticolo1: 0,
+          tipoDettaglio: 'originario',
+        });
+        expect(body).not.toHaveProperty('dataVigenza');
+      },
+    ],
+  );
+  expect(
+    (
+      await provision({
+        act: { codice_redazionale: '033U1578', data_gu: '1933-12-05' },
+        provisions: ['art. 17'],
+        original: true,
+      })
+    ).data,
+  ).toMatchObject({
+    results: [{ status: 'found', valid_from: '1934-02-01', valid_to: '1940-05-07' }],
+  });
+
+  // Decreto 224/2026 (DCT) vacatio today vs original: true.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dm224Row)],
+    ['/atto/dettaglio-atto', fixtureJson('normattiva-dm224-2026-art1-today.json')],
+  );
+  const dmVacatio = await provision({
+    act: { codice_redazionale: '26G00234', data_gu: '2026-12-03' },
+    provisions: ['art. 1'],
+  });
+  expect(dmVacatio.data).toMatchObject({
+    results: [{ status: 'not_found', reason: 'not_yet_in_force', valid_from: '2026-12-18' }],
+  });
+  expect(guidances(dmVacatio.data)[0]).toContain('original to true');
+  expect(guidances(dmVacatio.data)[0]).not.toContain('as_of');
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dm224Row)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dm224-2026-art1-orig.json'),
+      { codiceRedazionale: '26G00234', idArticolo: 1, tipoDettaglio: 'originario' },
+    ],
+  );
+  expect(
+    (
+      await provision({
+        act: 'Decreto 21 ottobre 2026, n. 224',
+        provisions: ['art. 1'],
+        original: true,
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        label: 'Art. 1',
+        valid_from: '2026-12-18',
+        valid_to: null,
+        scheduled: true,
+        text_markdown: expect.stringContaining('Campo di applicazione'),
+      },
+    ],
+  });
+
+  // L. 241/1990 art. 21-octies today via coordinates (ordinal 8) and missing-original 404.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(l241Row)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-l241-1990-art21octies-coords.json'),
+      { codiceRedazionale: '090G0294', idArticolo: 21, sottoArticolo: 8, sottoArticolo1: 0 },
+    ],
+  );
+  expect(
+    (await provision({ act: 'L. 241/1990', provisions: ['art. 21-octies'] })).data,
+  ).toMatchObject({ results: [{ status: 'found', valid_from: '2020-07-17', valid_to: null }] });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(l241Row)],
+    ['/atto/dettaglio-atto-urn', noArticleFound404()],
+  );
+  expect(
+    (await provision({ act: 'L. 241/1990', provisions: ['art. 21-octies'], original: true })).data,
+  ).toMatchObject({
+    results: [{ status: 'not_found', reason: 'article_absent', guidance: expectedArticleAbsent }],
+  });
+
+  // Leading-zero original on a no-URN act does not claim the act only supports current form.
+  requests.push(['/ricerca/avanzata', searchRow(dm224Row)]);
+  const dmLeading = await provision({
+    act: { codice_redazionale: '26G00234', data_gu: '2026-12-03' },
+    provisions: ['art. 01'],
+    original: true,
+  });
+  expect(guidances(dmLeading.data)[0]).not.toContain('only in their current form');
+  expect(guidances(dmLeading.data)[0]).toContain('original form via coordinates');
+
+  // upstream_refused on original URN read recovers via coordinates tipoDettaglio: 'originario'.
+  requests.push(
+    ['/ricerca/avanzata', searchRow(l241Row)],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    ['/atto/dettaglio-atto-urn', connectionReset()],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        { titolo: l241Row.descrizioneAtto, codiceRedazionale: '090G0294', dataGU: '1990-08-18' },
+        article('1', comma('1.', 'Principi originari.')),
+        '19900902',
+      ),
+      { codiceRedazionale: '090G0294', idArticolo: 1, tipoDettaglio: 'originario' },
+    ],
+  );
+  expect(
+    (await provision({ act: 'L. 241/1990', provisions: ['art. 1'], original: true })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', text_markdown: expect.stringContaining('Principi originari.') }],
+  });
+  await vi.advanceTimersByTimeAsync(200_000);
+});
+
+it('reads decimal and extended-suffix articles end to end, shares ordinal cache, and keeps bare decimals off URN', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  // c.p. 416-bis.1 (string + structured share cache), 518.1, 518-undevicies, 609-novies/nonies (share cache).
+  requests.push(
+    ['/ricerca/avanzata', searchRow(cpRow)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-416bis1-coords.json'),
+      {
+        codiceRedazionale: '030U1398',
+        idArticolo: 416,
+        sottoArticolo: 2,
+        sottoArticolo1: 20,
+        flagTipoArticolo: 1,
+      },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-518dot1-coords.json'),
+      {
+        codiceRedazionale: '030U1398',
+        idArticolo: 518,
+        sottoArticolo: 1,
+        sottoArticolo1: 20,
+        flagTipoArticolo: 1,
+      },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-518undevicies-coords.json'),
+      {
+        codiceRedazionale: '030U1398',
+        idArticolo: 518,
+        sottoArticolo: 19,
+        sottoArticolo1: 0,
+        flagTipoArticolo: 1,
+      },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-609nonies-coords.json'),
+      {
+        codiceRedazionale: '030U1398',
+        idArticolo: 609,
+        sottoArticolo: 9,
+        sottoArticolo1: 0,
+        flagTipoArticolo: 1,
+      },
+    ],
+  );
+  const cpResult = await provision({
+    act: 'c.p.',
+    provisions: [
+      'art. 416-bis.1',
+      { article: '416', suffix: 'bis.1' },
+      'art. 518.1',
+      'art. 518-undevicies',
+      'art. 609-novies',
+      'art. 609-nonies',
+    ],
+  });
+  expect(cpResult.data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '416', suffix: 'bis.1', annex: 1 },
+        valid_from: '2023-06-16',
+      },
+      {
+        status: 'found',
+        address: { article: '416', suffix: 'bis.1', annex: 1 },
+        valid_from: '2023-06-16',
+      },
+      {
+        status: 'found',
+        address: { article: '518.1', annex: 1 },
+        valid_from: '2026-05-29',
+        normattiva_url:
+          'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:regio.decreto:1930-10-19;1398',
+      },
+      {
+        status: 'found',
+        address: { article: '518', suffix: 'undevicies', annex: 1 },
+        valid_from: '2022-03-23',
+      },
+      {
+        status: 'found',
+        address: { article: '609', suffix: 'novies', annex: 1 },
+        normattiva_url: expect.stringContaining(':1~art609novies!vig='),
+      },
+      {
+        status: 'found',
+        address: { article: '609', suffix: 'nonies', annex: 1 },
+        normattiva_url: expect.stringContaining(':1~art609nonies!vig='),
+      },
+    ],
+  });
+
+  // c.p. 518.1 with as_of outside validity stays off URN and avoids "keeps the requested version".
+  requests.push(
+    ['/ricerca/avanzata', searchRow(cpRow)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-518dot1-coords.json'),
+      { idArticolo: 518, sottoArticolo1: 20 },
+    ],
+  );
+  const dotOutside = await provision({
+    act: 'c.p.',
+    provisions: ['art. 518.1'],
+    as_of: '2025-01-01',
+  });
+  expect(dotOutside.data).toMatchObject({
+    results: [
+      {
+        status: 'unsupported_address',
+        normattiva_url:
+          'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:regio.decreto:1930-10-19;1398',
+      },
+    ],
+  });
+  expect(guidances(dotOutside.data)[0]).not.toContain('keeps the requested version');
+  expect(guidances(dotOutside.data)[0]).toContain('official Normattiva act link');
+
+  // c.p. 518.1 original goes straight to coordinates (0 URN calls).
+  requests.push(
+    ['/ricerca/avanzata', searchRow(cpRow)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cp-518dot1-coords.json'),
+      (body) => {
+        expect(body).toMatchObject({
+          idArticolo: 518,
+          sottoArticolo: 1,
+          sottoArticolo1: 20,
+          tipoDettaglio: 'originario',
+        });
+        expect(body).not.toHaveProperty('dataVigenza');
+      },
+    ],
+  );
+  expect(
+    (await provision({ act: 'c.p.', provisions: ['art. 518.1'], original: true })).data,
+  ).toMatchObject({
+    results: [{ status: 'found', address: { article: '518.1', annex: 1 } }],
+  });
+
+  // c.p.c. 473-bis.12, c.c. 2545-sexdecies / 2545-sex-decies (share cache), D.Lgs. 259/2003 98-vicies-semel (3 forms share cache).
+  requests.push(
+    ['/ricerca/avanzata', searchRow(cpcRow)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cpc-473bis12-coords.json'),
+      {
+        codiceRedazionale: '040U1443',
+        idArticolo: 473,
+        sottoArticolo: 2,
+        sottoArticolo1: 130,
+        flagTipoArticolo: 1,
+      },
+    ],
+  );
+  expect((await provision({ act: 'c.p.c.', provisions: ['art. 473-bis.12'] })).data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '473', suffix: 'bis.12', annex: 1 },
+        valid_from: '2023-01-01',
+      },
+    ],
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(ccRow)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-cc-2545sexdecies-coords.json'),
+      {
+        codiceRedazionale: '042U0262',
+        idArticolo: 2545,
+        sottoArticolo: 16,
+        sottoArticolo1: 0,
+        flagTipoArticolo: 2,
+      },
+    ],
+  );
+  expect(
+    (await provision({ act: 'c.c.', provisions: ['art. 2545-sexdecies', 'art. 2545-sex-decies'] }))
+      .data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '2545', suffix: 'sexdecies', annex: 2 },
+        label: 'Art. 2545-sexiesdecies.',
+      },
+      {
+        status: 'found',
+        address: { article: '2545', suffix: 'sexdecies', annex: 2 },
+        label: 'Art. 2545-sexiesdecies.',
+      },
+    ],
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(dlgs259Row)],
+    [
+      '/atto/dettaglio-atto',
+      fixtureJson('normattiva-dlgs259-2003-98viciessemel-coords.json'),
+      { codiceRedazionale: '003G0280', idArticolo: 98, sottoArticolo: 21, sottoArticolo1: 0 },
+    ],
+  );
+  expect(
+    (
+      await provision({
+        act: 'D.Lgs. 259/2003',
+        provisions: ['art. 98-vicies-semel', 'art. 98-vicies semel', 'art. 98-viciessemel'],
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        address: { article: '98', suffix: 'viciessemel' },
+        valid_from: '2024-04-28',
+      },
+      {
+        status: 'found',
+        address: { article: '98', suffix: 'viciessemel' },
+        valid_from: '2024-04-28',
+      },
+      {
+        status: 'found',
+        address: { article: '98', suffix: 'viciessemel' },
+        valid_from: '2024-04-28',
+      },
+    ],
+  });
+
+  // Bare-decimal overflow (0 detail calls), attachment_index, and unverified_fragment wording.
+  discover();
+  requests.push(
+    [
+      '/atto/dettaglio-atto',
+      detail(attachmentIndex),
+      { idArticolo: 1, sottoArticolo1: 20, flagTipoArticolo: 1 },
+    ],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        { titolo: 'Testo', codiceRedazionale: '000G0001', dataGU: '2000-01-05' },
+        article('518.1', Array.from({ length: 100 }, (_, i) => comma(`${i + 1}.`)).join('')),
+      ),
+      { idArticolo: 518, sottoArticolo1: 20 },
+    ],
+  );
+  const bareEdge = await provision({
+    provisions: ['art. 518.214748364', { article: '1.1', annex: 1 }, 'art. 518.1'],
+    as_of: '2024-07-01',
+  });
+  for (const guidance of guidances(bareEdge.data)) {
+    expect(guidance).toContain('official Normattiva act link');
+    expect(guidance).not.toContain('keeps the requested version');
+    expect(guidance).not.toContain('reference for the requested version');
+  }
+
+  // Bare-decimal coordinates reset does not fall back to URN (0 URN calls).
+  discover();
+  requests.push(
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 519, sottoArticolo1: 20 }],
+    ['/atto/dettaglio-atto', connectionReset(), { idArticolo: 519, sottoArticolo1: 20 }],
+  );
+  expect(await provision({ provisions: ['art. 519.1'] })).toMatchObject({
+    isError: true,
+    data: { error: { data: { reason: 'upstream_unavailable' } } },
+  });
+
+  // Invalid decimal and combined article.decimal + suffix inputs fail before any fetch.
+  for (const bad of [
+    'art. 5.0',
+    'art. 5.01',
+    'art. 416-bis.0',
+    'art. 416-bis.1.2',
+    { article: '416.1', suffix: 'bis' },
+  ]) {
+    expect(await provision({ provisions: [bad] }), JSON.stringify(bad)).toMatchObject({
+      isError: true,
+      data: { error: { data: { reason: 'invalid_selection' } } },
+    });
+  }
+});
+
+it('recovers verified code annexes from cached grouped exports and keeps non-code annexes strict', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  const today = '2026-12-06';
+  const buildExport = (
+    code: string,
+    dataGu: string,
+    enactedOn: string,
+    attachments: Array<[name: string, text: string]>,
+  ) =>
+    parseAkn(
+      `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0"><act><meta><identification><FRBRWork><FRBRdate date="${enactedOn}"/><FRBRalias name="eli" value="/eli/id/${dataGu.replaceAll('-', '/')}/${code}/CONSOLIDATED/${today.replaceAll('-', '')}"/></FRBRWork><FRBRExpression><FRBRdate date="${today}"/></FRBRExpression></identification><publication date="${dataGu}" number="1"/></meta><body><article eId="art_1"><num>Art. 1</num><paragraph><content><p>Decreto.</p></content></paragraph></article></body><attachments>${attachments.map(([name, text]) => `<attachment><doc name="${name}"><mainBody><paragraph><content><p>${text}</p></content></paragraph></mainBody></doc></attachment>`).join('')}</attachments></act></akomaNtoso>`,
+    );
+  const hundred = (label: string) =>
+    article(label, Array.from({ length: 100 }, (_, i) => comma(`${i + 1}.`)).join(''));
+
+  const cpDoc = buildExport('030U1398', '1930-10-26', '1930-10-19', [
+    ['CODICE PENALE-art. 575', 'Chiunque cagiona la morte di un uomo.'],
+  ]);
+  cacheCurrentExport(
+    { codice_redazionale: '030U1398', data_gu: '1930-10-26' },
+    { extracted_on: today, sizeBytes: 100, document: cpDoc },
+    Date.now(),
+  );
+  const ccDoc = buildExport('042U0262', '1942-04-04', '1942-03-16', [
+    ['PRELEGGI-art. 1', 'Sono fonti del diritto.'],
+    ['CODICE CIVILE-art. 2043', 'Qualunque fatto doloso o colposo.'],
+  ]);
+  cacheCurrentExport(
+    { codice_redazionale: '042U0262', data_gu: '1942-04-04' },
+    { extracted_on: today, sizeBytes: 100, document: ccDoc },
+    Date.now(),
+  );
+  const cpaDoc = buildExport('010G0127', '2010-07-07', '2010-07-02', [
+    ['Indice generale', 'Sommario.'],
+    ['ALLEGATO 1-art. 40', 'Contenuto del ricorso.'],
+  ]);
+  cacheCurrentExport(cpa, { extracted_on: today, sizeBytes: 100, document: cpaDoc }, Date.now());
+  const otherDoc = buildExport('000G0001', '2000-01-05', '2000-01-01', [
+    ['Indice', 'Sommario.'],
+    ['ALLEGATO 1-art. 40', 'Non deve essere recuperato come annex 2.'],
+  ]);
+  cacheCurrentExport(act, { extracted_on: today, sizeBytes: 100, document: otherDoc }, Date.now());
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(cpRow)],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        { titolo: cpRow.descrizioneAtto, codiceRedazionale: '030U1398', dataGU: '1930-10-26' },
+        hundred('575'),
+        '20111013',
+      ),
+    ],
+  );
+  expect((await provision({ act: 'c.p.', provisions: ['art. 575'] })).data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        text_source: 'current_export',
+        text_markdown: expect.stringContaining('Chiunque cagiona'),
+      },
+    ],
+  });
+
+  requests.push(
+    ['/ricerca/avanzata', searchRow(ccRow)],
+    [
+      '/atto/dettaglio-atto',
+      htmlDetail(
+        { titolo: ccRow.descrizioneAtto, codiceRedazionale: '042U0262', dataGU: '1942-04-04' },
+        hundred('2043'),
+        '19420421',
+      ),
+    ],
+  );
+  expect((await provision({ act: 'c.c.', provisions: ['art. 2043'] })).data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        text_source: 'current_export',
+        text_markdown: expect.stringContaining('Qualunque fatto doloso'),
+      },
+    ],
+  });
+
+  discoverCpa();
+  requests.push(['/atto/dettaglio-atto', cpaDetail(hundred('40'))]);
+  expect((await provision({ act: 'c.p.a.', provisions: ['art. 40'] })).data).toMatchObject({
+    results: [
+      {
+        status: 'found',
+        text_source: 'current_export',
+        text_markdown: expect.stringContaining('Contenuto del ricorso'),
+      },
+    ],
+  });
+
+  discover();
+  requests.push(['/atto/dettaglio-atto', detail(hundred('40'))]);
+  expect((await provision({ provisions: [{ article: '40', annex: 2 }] })).data).toMatchObject({
+    results: [{ status: 'outline', partial: true }],
+  });
+});
+
+it('forwards typed reason on act-level not_found and omits it on ambiguous and found', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  requests.push(['/ricerca/avanzata', Response.json({ listaAtti: [], numeroAttiTrovati: 0 })]);
+  requests.push(['/ricerca/avanzata', Response.json({ listaAtti: [], numeroAttiTrovati: 0 })]);
+  const unknown = await provision({ act: 'D.Lgs. 99999/2023', provisions: ['art. 1'] });
+  expect(unknown.data).toMatchObject({ found: false, reason: 'unknown_act' });
+  expect((unknown.data as { guidance: string }).guidance).toContain('italylaw_search_acts');
+
+  const unrecognized = await provision({ act: 'foo bar', provisions: ['art. 1'] });
+  expect(unrecognized.data).toMatchObject({ found: false, reason: 'unrecognized_citation' });
+
+  const unsupported = await provision({ act: 'urn:example:unsupported', provisions: ['art. 1'] });
+  expect(unsupported.data).toMatchObject({ found: false, reason: 'unsupported_identifier' });
+
+  requests.push(
+    ['/ricerca/avanzata', Response.json({ listaAtti: [], numeroAttiTrovati: 0 })],
+    [
+      '/ricerca/avanzata',
+      searchRow({
+        codiceRedazionale: '23G09998',
+        dataGU: '2023-05-01',
+        denominazioneAtto: 'LEGGE',
+        descrizioneAtto: 'LEGGE 1 maggio 2023, n. 99998',
+        dataEmanazione: '2023-05-01',
+      }),
+    ],
+  );
+  const mismatch = await provision({ act: 'D.P.R. 99998/2023', provisions: ['art. 1'] });
+  expect(mismatch.data).toMatchObject({
+    found: false,
+    reason: 'cited_type_mismatch',
+    candidates: [{ codice_redazionale: '23G09998' }],
+  });
+
+  requests.push([
+    '/ricerca/avanzata',
+    Response.json({
+      listaAtti: [
+        {
+          codiceRedazionale: '23G00001',
+          dataGU: '2023-01-01',
+          denominazioneAtto: 'LEGGE',
+          descrizioneAtto: 'LEGGE 1 gennaio 2023, n. 99997',
+          dataEmanazione: '2023-01-01',
+        },
+        {
+          codiceRedazionale: '23G00002',
+          dataGU: '2023-01-02',
+          denominazioneAtto: 'LEGGE',
+          descrizioneAtto: 'LEGGE 1 gennaio 2023, n. 99997',
+          dataEmanazione: '2023-01-01',
+        },
+      ],
+      numeroAttiTrovati: 2,
+    }),
+  ]);
+  const ambiguous = await provision({ act: 'L. 99997/2023', provisions: ['art. 1'] });
+  expect(ambiguous.data).not.toHaveProperty('reason');
+  expect(ambiguous.data).not.toHaveProperty('found');
+});
+
+it('treats exact empty suffix, comma, and letter as unset without mutating unprocessed selectors or input schema', async () => {
+  setClockAtLeast('2026-12-06T12:10:00Z');
+  const schema = z.toJSONSchema(getProvisionTool.input, { io: 'input', unrepresentable: 'any' });
+  const rawProps = (
+    schema.properties as {
+      provisions: {
+        items: { anyOf: [unknown, { properties: Record<string, Record<string, unknown>> }] };
+      };
+    }
+  ).provisions.items.anyOf[1].properties;
+  for (const field of ['suffix', 'comma', 'letter']) {
+    expect(rawProps[field]?.type).toBe('string');
+    expect(rawProps[field]).not.toHaveProperty('pattern');
+    expect(rawProps[field]).not.toHaveProperty('minLength');
+    expect(rawProps[field]).not.toHaveProperty('enum');
+  }
+
+  discover();
+  requests.push([
+    '/atto/dettaglio-atto',
+    detail(article('2', comma('1.', 'Primo.') + comma('2.', 'Secondo.'))),
+    { idArticolo: 2, sottoArticolo: 1, sottoArticolo1: 0 },
+  ]);
+  const batch = await provision({
+    provisions: [
+      { article: '2', suffix: '' },
+      { article: '2', comma: '', letter: '' },
+      { article: '2', comma: '' },
+      { article: '2', letter: '' },
+      'art. 2',
+    ],
+  });
+  expect(batch.isError).not.toBe(true);
+  expect(batch.data).toMatchObject({
+    results: Array(5).fill({ status: 'found', address: { article: '2' } }),
+    unprocessed: [],
+    notices: [],
+  });
+  for (const item of (
+    batch.data as { results: Array<{ address: Record<string, unknown> }> }
+  ).results.slice(0, 4)) {
+    expect(Object.hasOwn(item.address, 'suffix')).toBe(false);
+    expect(Object.hasOwn(item.address, 'comma')).toBe(false);
+    expect(Object.hasOwn(item.address, 'letter')).toBe(false);
+    expect('suffix' in item.address).toBe(false);
+  }
+
+  // comma: "1" + letter: "" succeeds with outline: true.
+  discover();
+  expect(
+    (
+      await provision({
+        provisions: [{ article: '2', comma: '1', letter: '' }],
+        outline: true,
+      })
+    ).data,
+  ).toMatchObject({
+    results: [
+      { status: 'outline', address: { article: '2', comma: '1' }, commi: [{ label: '1' }] },
+    ],
+    notices: [],
+  });
+
+  // Invalid blanks and whitespace-only values stay rejected with zero fetches (without advancing past cache TTL).
+  for (const bad of [
+    { article: '2', comma: '', letter: 'a' },
+    { article: '' },
+    { article: '2', suffix: ' ' },
+    { article: '2', comma: ' ' },
+    { article: '2', letter: ' ' },
+  ]) {
+    const rejected = await runToolContract(getProvisionTool, { act, provisions: [bad] });
+    expect(rejected, JSON.stringify(bad)).toMatchObject({
+      isError: true,
+      structuredContent: { error: { data: { reason: 'invalid_selection' } } },
+    });
+  }
+
+  // Past the 10-item cap, unprocessed keeps blank fields verbatim and caller input is never mutated.
+  const trailing = { article: '3', suffix: '', comma: '' };
+  const firstTen = Array.from({ length: 10 }, () => ({ article: '2', suffix: '' }));
+  discover();
+  const capped = await provision({ provisions: [...firstTen, trailing] });
+  expect((capped.data as { unprocessed: unknown[] }).unprocessed).toStrictEqual([trailing]);
+  expect(firstTen[0]).toStrictEqual({ article: '2', suffix: '' });
+
+  // On the 50s call deadline, unprocessed selectors inside the first 10 stay verbatim and unmutated.
+  const deadline = new AbortController();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((ms) => (ms === 50_000 ? deadline.signal : nativeTimeout(ms)));
+  try {
+    const s1 = { article: '201', suffix: '' };
+    const s2 = { article: '202', comma: '', letter: '' };
+    const s3 = { article: '203', letter: '' };
+    discover();
+    requests.push(
+      ['/atto/dettaglio-atto', detail(article('201', comma('1.')))],
+      [
+        '/atto/dettaglio-atto',
+        () => {
+          deadline.abort(new DOMException('Call deadline elapsed.', 'TimeoutError'));
+          return detail(article('202', comma('1.')));
+        },
+      ],
+    );
+    const deadlineResult = await provision({ provisions: [s1, s2, s3] });
+    expect(deadlineResult.isError).not.toBe(true);
+    expect(deadlineResult.data).toMatchObject({
+      results: [{ status: 'found', address: { article: '201' } }],
+    });
+    expect((deadlineResult.data as { unprocessed: unknown[] }).unprocessed).toStrictEqual([
+      { article: '202', comma: '', letter: '' },
+      { article: '203', letter: '' },
+    ]);
+    expect(s1).toStrictEqual({ article: '201', suffix: '' });
+    expect(s2).toStrictEqual({ article: '202', comma: '', letter: '' });
+  } finally {
+    timeoutSpy.mockRestore();
+  }
+});
+
+it('preserves printed-annex semantics in unprocessed when an embedded-only call hits the deadline', async () => {
+  setClockAtLeast('2026-12-06T12:15:00Z');
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const runEmbeddedTimeout = async (
+    act: string,
+    discoverRow: () => void,
+    makeDetail: () => Response,
+    expectedReq: Record<string, unknown>,
+  ) => {
+    const deadline = new AbortController();
+    const spy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 50_000 ? deadline.signal : nativeTimeout(ms)));
+    let first: Awaited<ReturnType<typeof provision>>;
+    try {
+      discoverRow();
+      requests.push([
+        '/atto/dettaglio-atto',
+        () => {
+          deadline.abort(new DOMException('Call deadline elapsed.', 'TimeoutError'));
+          return makeDetail();
+        },
+        expectedReq,
+      ]);
+      first = await provision({ act });
+    } finally {
+      spy.mockRestore();
+    }
+    const unprocessed = (first.data as { unprocessed: Array<string | Record<string, unknown>> })
+      .unprocessed;
+    expect(unprocessed).toHaveLength(1);
+    discoverRow();
+    requests.push(['/atto/dettaglio-atto', makeDetail(), expectedReq]);
+    const retry = await provision({ act, provisions: unprocessed });
+    return { unprocessed, retry };
+  };
+
+  // Shifted act (D.Lgs. 104/2010): resubmitting unprocessed keeps attachment position 3 (not 2).
+  const shifted = await runEmbeddedTimeout(
+    'art. 14, allegato 2, D.Lgs. 2 luglio 2010, n. 104',
+    discoverCpa,
+    () =>
+      cpaDetail(
+        '<h2 class="article-num-akn">Art. 14</h2><span class="art-just-text-akn">1. Norme.</span>',
+      ),
+    { codiceRedazionale: cpa.codice_redazionale, idArticolo: 14, flagTipoArticolo: 3 },
+  );
+  expect(shifted.unprocessed).toEqual(['art. 14, allegato 2']);
+  expect(shifted.retry.data).toMatchObject({
+    results: [{ status: 'found', address: { article: '14', annex: 3 } }],
+    notices: [],
+  });
+
+  // Unshifted act (D.Lgs. 26 agosto 2016, n. 174): resubmitting preserves the unshifted-annex notice.
+  const dlgs174 = {
+    codiceRedazionale: '16G00187',
+    dataGU: '2016-09-07',
+    denominazioneAtto: 'DECRETO LEGISLATIVO',
+    descrizioneAtto: 'DECRETO LEGISLATIVO 26 agosto 2016, n. 174',
+    dataEmanazione: '2016-08-26T00:00:00Z',
+    annoProvvedimento: '2016',
+    meseProvvedimento: '8',
+    giornoProvvedimento: '26',
+    numeroProvvedimento: '174',
+    numeroGU: '209',
+    titoloAtto: 'Codice di giustizia contabile.',
+  };
+  const unshifted = await runEmbeddedTimeout(
+    'art. 19, allegato 2, D.Lgs. 174/2016',
+    () => requests.push(['/ricerca/avanzata', searchRow(dlgs174)]),
+    () =>
+      htmlDetail(
+        { titolo: dlgs174.descrizioneAtto, codiceRedazionale: '16G00187', dataGU: '2016-09-07' },
+        '<span class="attachment-just-text">Art. 19<br>1. Altra norma.</span>',
+        '20161007',
+      ),
+    { codiceRedazionale: '16G00187', idArticolo: 19, flagTipoArticolo: 2 },
+  );
+  expect(unshifted.unprocessed).toEqual(['art. 19, allegato 2']);
+  expect(unshifted.retry.data).toMatchObject({
+    results: [{ status: 'found', address: { article: '19', annex: 2 } }],
+    notices: [expect.stringContaining('allegato 2 was treated as attachment position 2')],
+  });
 });
 
 it.each([

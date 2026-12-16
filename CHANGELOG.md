@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.6](changelog/0.2.x/0.2.6.md) — 2026-12-16
+
+Codice del processo amministrativo articles are readable, numbered DPCMs have URNs with dated and original reads, and act text links references to the Codice civile, c.p.c. and c.p.p. at the cited article.
+
 ## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-11
 
 AKN cross-references link through the Normattiva URN resolver, acts published but not yet in force are served by italylaw_get_act and italylaw_list_versions, and recovery guidance fits each failure cause.

@@ -50,7 +50,7 @@ export const getProvisionTool = tool('italylaw_get_provision', {
     {
       reason: 'unexpected_upstream_response',
       code: JsonRpcErrorCode.SerializationError,
-      when: 'Normattiva returned unrecognized HTML or inconsistent publication data.',
+      when: 'Normattiva returned HTML exceeding parser limits, conflicting article or higher Arabic annex numbering, an unrecognized zero-start placeholder, or inconsistent publication data (unrecognized no-article HTML returns item-level unsupported_address).',
       recovery: 'Retry the call or open the official act link from italylaw_search_acts.',
       thrownBy: 'service',
     },

@@ -419,16 +419,16 @@ describe('MCP provision contract', () => {
       { denominazioneAtto: 'LEGGE', numeroProvvedimento: 1 },
     ]);
     article('2024-07-13');
-    expect(
-      success(
-        await advance(
-          runToolContract(getProvisionTool, {
-            act: 'L. 1/2000',
-            provisions: ['art. 01, comma 01, lettera a', { article: '01', comma: '9' }],
-          }),
-        ),
+    const provisionResult = success(
+      await advance(
+        runToolContract(getProvisionTool, {
+          act: 'L. 1/2000',
+          provisions: ['art. 01, comma 01, lettera a', { article: '01', comma: '9' }],
+        }),
       ),
-    ).toMatchObject({
+    );
+    expect(provisionResult).not.toHaveProperty('reason');
+    expect(provisionResult).toMatchObject({
       act: coordinates,
       date_selection: { kind: 'date', as_of: '2024-07-13' },
       results: [
@@ -854,6 +854,59 @@ describe('MCP change and reference contracts', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('scans earlier change dates when all_changes is true without echoing the flag', async () => {
+    const day2 = { ...row, dataUltimaModifica: '2024-04-02', ultimiAttiModificanti: 'T-240012' };
+    const day1 = { ...row, dataUltimaModifica: '2024-04-01', ultimiAttiModificanti: '24A0001' };
+    exchanges.push(['/ricerca/aggiornati', page([day2])]);
+    const defaultResult = success(
+      await advance(runToolContract(trackChangesTool, { from: '2024-04-01', to: '2024-04-02' })),
+    );
+    expect(defaultResult).not.toHaveProperty('all_changes');
+    expect(defaultResult).toMatchObject({
+      total: 1,
+      changes: [
+        {
+          last_modified: '2024-04-02',
+          modifiers: [
+            {
+              codice_redazionale: 'T-240012',
+              resolution: 'constitutional_court',
+              ruling: { number: '12', year: 2024, label: 'Corte costituzionale, n. 12/2024' },
+            },
+          ],
+        },
+      ],
+      notices: [expect.stringContaining('Each act appears only at its latest change')],
+    });
+
+    exchanges.push(
+      ['/ricerca/aggiornati', page([day2])],
+      [
+        '/ricerca/aggiornati',
+        page([day1]),
+        {
+          dataInizioAggiornamento: '2024-03-31T22:00:00.000Z',
+          dataFineAggiornamento: '2024-04-01T21:59:59.999Z',
+        },
+      ],
+    );
+    const fullResult = success(
+      await advance(
+        runToolContract(trackChangesTool, {
+          from: '2024-04-01',
+          to: '2024-04-02',
+          all_changes: true,
+        }),
+      ),
+    );
+    expect(fullResult).not.toHaveProperty('all_changes');
+    expect(fullResult).toMatchObject({
+      total: 2,
+      changes: [{ last_modified: '2024-04-02' }, { last_modified: '2024-04-01' }],
+      notices: [],
+    });
+  });
+
   it('answers offline topics without fetch and keeps the act registry intact', async () => {
     const types = success(await runToolContract(listReferenceTool, { topic: 'act_types' }));
     expect('act_types' in types && types.act_types).toHaveLength(30);
@@ -863,9 +916,14 @@ describe('MCP change and reference contracts', () => {
       status_classes: ['1: unamended', '2: amended', '3: repealed'],
     });
     const identifiers = success(await runToolContract(listReferenceTool, { topic: 'identifiers' }));
-    expect(identifiers).toMatchObject({
-      identifiers: expect.arrayContaining([expect.stringContaining('((…))')]),
-    });
+    const identifierLines = (identifiers as { identifiers: string[] }).identifiers.join('\n');
+    expect(identifierLines).toContain('((…))');
+    expect(identifierLines).toContain('!vig=');
+    expect(identifierLines).toContain('/sg');
+    expect(identifierLines).toContain('caricaDettaglioAtto');
+    expect(identifierLines).toContain('tricies');
+    expect(identifierLines).toContain('allegato N');
+    expect(identifierLines).toContain('article "1"');
     const errors = success(await runToolContract(listReferenceTool, { topic: 'errors' }));
     const feedLimit = (errors as { errors: string[] }).errors.find((line) => line.includes('1502'));
     expect(feedLimit).toMatch(/single day .*cannot be narrowed/);
@@ -994,30 +1052,34 @@ describe('MCP act and lifecycle contracts', () => {
   });
 
   it('requires archive membership for the exact publication', async () => {
-    discovery();
-    exchanges.push(
-      ['/ricerca-asincrona/nuova-ricerca', new Response(providerToken, { status: 202 })],
-      [
-        '/ricerca-asincrona/conferma-ricerca',
-        Response.json({ stato: 2 }, { headers: { 'Retry-After': '0' } }),
-      ],
-      [
-        `/ricerca-asincrona/check-status/${providerToken}`,
-        new Response(null, {
-          status: 303,
-          headers: { 'x-ipzs-location': apiPrefix + downloadPath },
-        }),
-      ],
-      [downloadPath, new Response(exportZip('2000-01-05_000G9999_VIGENZA_2024-07-13_V0.xml'))],
-    );
-    const result = await advance(runToolContract(getActTool, { act: coordinates }));
-    failure(
-      result,
-      JsonRpcErrorCode.SerializationError,
-      'export_identity_mismatch',
-      'italylaw_lookup_citation',
-    );
-    expect(text(result)).toContain('italylaw_get_provision');
+    const expectedHint =
+      'Read articles directly with italylaw_get_provision (pass original: true if the act is not yet in force), or open the official Normattiva act link.';
+    for (const targetTool of [getActTool, listVersionsTool]) {
+      discovery();
+      exchanges.push(
+        ['/ricerca-asincrona/nuova-ricerca', new Response(providerToken, { status: 202 })],
+        [
+          '/ricerca-asincrona/conferma-ricerca',
+          Response.json({ stato: 2 }, { headers: { 'Retry-After': '0' } }),
+        ],
+        [
+          `/ricerca-asincrona/check-status/${providerToken}`,
+          new Response(null, {
+            status: 303,
+            headers: { 'x-ipzs-location': apiPrefix + downloadPath },
+          }),
+        ],
+        [downloadPath, new Response(exportZip('2000-01-05_000G9999_VIGENZA_2024-07-13_V0.xml'))],
+      );
+      const result = await advance(runToolContract(targetTool, { act: coordinates }));
+      failure(
+        result,
+        JsonRpcErrorCode.SerializationError,
+        'export_identity_mismatch',
+        expectedHint,
+      );
+      expect(text(result)).not.toContain('italylaw_lookup_citation');
+    }
   });
 
   it('resumes a pending act through the versions tool and uses the same verified ZIP for nested text', async () => {
@@ -1103,6 +1165,7 @@ describe('MCP act and lifecycle contracts', () => {
         {
           number: 8,
           valid_from: '2024-01-01',
+          published_on: '2024-01-01',
           event_id: 'later',
           sources: [
             { uri: 'urn:nir:stato:legge:2023-12-01;9' },
@@ -1113,24 +1176,31 @@ describe('MCP act and lifecycle contracts', () => {
           ],
         },
       ],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
       bills: [{ label: 'S. 2', uri: 'urn:nir:senato:ddl:1999;2' }],
     });
-    expect(
-      success(
-        await runToolContract(
-          listVersionsTool,
-          { job_token: job, offset: 1, limit: 1 },
-          { context },
-        ),
-      ),
-    ).toMatchObject({
+    expect((versions as { notices: string[] }).notices).toHaveLength(1);
+    const secondPage = success(
+      await runToolContract(listVersionsTool, { job_token: job, offset: 1, limit: 1 }, { context }),
+    );
+    expect(secondPage).toMatchObject({
       total: 2,
-      versions: [{ number: 0, event_id: 'first', valid_from: '2000-01-05' }],
+      versions: [
+        { number: 0, event_id: 'first', valid_from: '2000-01-05', published_on: '2000-01-05' },
+      ],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
     });
+    expect((secondPage as { notices: string[] }).notices).toHaveLength(1);
     const pastEnd = success(
       await runToolContract(listVersionsTool, { job_token: job, offset: 10 }, { context }),
     );
-    expect(pastEnd).toMatchObject({ total: 2, versions: [], offset: 10 });
+    expect(pastEnd).toMatchObject({
+      total: 2,
+      versions: [],
+      offset: 10,
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
+    });
+    expect((pastEnd as { notices: string[] }).notices).toHaveLength(1);
     expect(pastEnd).not.toHaveProperty('next_offset');
     const between = success(
       await runToolContract(
@@ -1139,7 +1209,12 @@ describe('MCP act and lifecycle contracts', () => {
         { context },
       ),
     );
-    expect(between).toMatchObject({ total: 0, versions: [] });
+    expect(between).toMatchObject({
+      total: 0,
+      versions: [],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
+    });
+    expect((between as { notices: string[] }).notices).toHaveLength(1);
     expect(
       success(
         await runToolContract(
@@ -1159,12 +1234,14 @@ describe('MCP act and lifecycle contracts', () => {
         },
       ],
     });
-    expect(
-      success(await runToolContract(getActTool, { job_token: job, part: 'Art. 1' }, { context })),
-    ).toMatchObject({
+    const ambiguousPart = success(
+      await runToolContract(getActTool, { job_token: job, part: 'Art. 1' }, { context }),
+    );
+    expect(ambiguousPart).toMatchObject({
       status: 'part_not_found',
       candidate_paths: ['Titolo I / Capo I / Art. 1', 'Allegato 1 / Art. 1'],
     });
+    expect(ambiguousPart).not.toHaveProperty('reason');
     expect(
       success(
         await runToolContract(
@@ -1288,6 +1365,7 @@ describe('MCP act and lifecycle contracts', () => {
       expect(outcome).toMatchObject({
         status: 'not_found',
         found: false,
+        reason: 'cited_type_mismatch',
         candidates: [expect.objectContaining(expectedCandidate)],
         guidance: expect.stringContaining('correct publication'),
       });
@@ -1298,8 +1376,219 @@ describe('MCP act and lifecycle contracts', () => {
       ['/ricerca/avanzata', Response.json(emptyTypeSearch)],
     );
     const missing = success(await advance(runToolContract(getActTool, { act: 'L. 220/2026' })));
-    expect(missing).toMatchObject({ status: 'not_found', found: false });
+    expect(missing).toMatchObject({ status: 'not_found', found: false, reason: 'unknown_act' });
     expect(missing).not.toHaveProperty('candidates');
     expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it('emits list_versions published_on and empty-source notice per page and omits notices when not ready', async () => {
+    const act40 = { codice_redazionale: '000G0040', data_gu: '2000-01-10' };
+    const row40 = {
+      ...row,
+      codiceRedazionale: '000G0040',
+      dataGU: '2000-01-10',
+      descrizioneAtto: 'LEGGE 1 gennaio 2000, n. 40',
+    };
+    const token40 = '00000000-0000-4000-8000-000000000040';
+    const download40 = `/collections/download/collection-asincrona/${token40}`;
+    const zip40 = exportZip('2000-01-10_000G0040_VIGENZA_2024-07-13_V0.xml', (raw) =>
+      raw
+        .replace('2000/01/05/000G0001', '2000/01/10/000G0040')
+        .replaceAll('2000-01-05', '2000-01-10')
+        .replace('/legge/stato/2000-01-01/1', '/legge/stato/2000-01-01/40')
+        .replace(
+          /<lifecycle>.*<\/lifecycle>/s,
+          '<lifecycle><eventRef eId="e0" date="2000-01-10" source="#original"/><eventRef eId="e1" date="2024-02-01" source="#empty1"/><eventRef eId="e2" date="2024-03-01" source="#empty2"/></lifecycle>',
+        )
+        .replace(
+          /<references>.*<\/references>/s,
+          '<references><original eId="original" href="/akn/it/act/legge/stato/2000-01-01/40"/><passiveRef eId="empty1" href=""/><passiveRef eId="empty2" href=""/></references>',
+        ),
+    );
+
+    const notFound = success(await runToolContract(listVersionsTool, { act: 'testo libero' }));
+    expect(notFound).toMatchObject({ status: 'not_found', reason: 'unrecognized_citation' });
+    expect(notFound).not.toHaveProperty('notices');
+
+    exchanges.push([
+      '/ricerca/avanzata',
+      page([row40, { ...row40, codiceRedazionale: '000G0049' }]),
+    ]);
+    const ambiguous = success(await advance(runToolContract(listVersionsTool, { act: '40/2000' })));
+    expect(ambiguous).toMatchObject({ status: 'ambiguous' });
+    expect(ambiguous).not.toHaveProperty('notices');
+    expect(ambiguous).not.toHaveProperty('reason');
+
+    exchanges.push(
+      ['/ricerca/avanzata', page([row40])],
+      ['/ricerca-asincrona/nuova-ricerca', new Response(null, { status: 529 })],
+    );
+    const busy = success(
+      await advance(runToolContract(listVersionsTool, { act: act40, wait_seconds: 0 })),
+    );
+    expect(busy).toMatchObject({ status: 'busy' });
+    expect(busy).not.toHaveProperty('notices');
+    expect(busy).not.toHaveProperty('reason');
+
+    exchanges.push(
+      ['/ricerca/avanzata', page([row40])],
+      ['/ricerca-asincrona/nuova-ricerca', new Response(token40, { status: 202 })],
+      [
+        '/ricerca-asincrona/conferma-ricerca',
+        Response.json({ stato: 6 }, { status: 202, headers: { 'Retry-After': '0' } }),
+      ],
+    );
+    const pending = success(
+      await advance(runToolContract(listVersionsTool, { act: act40, wait_seconds: 0 })),
+    );
+    expect(pending).toMatchObject({ status: 'pending' });
+    expect(pending).not.toHaveProperty('notices');
+    expect(pending).not.toHaveProperty('reason');
+    const job40 = (pending as { job_token: string }).job_token;
+
+    exchanges.push(
+      [
+        `/ricerca-asincrona/check-status/${token40}`,
+        new Response(null, {
+          status: 303,
+          headers: { 'x-ipzs-location': apiPrefix + download40 },
+        }),
+      ],
+      [download40, new Response(zip40)],
+    );
+    const withEmpty = success(
+      await advance(runToolContract(listVersionsTool, { job_token: job40, limit: 2 })),
+    );
+    expect(withEmpty).toMatchObject({
+      status: 'ready',
+      total: 3,
+      versions: [
+        { event_id: 'e2', valid_from: '2024-03-01', published_on: '2024-03-01', sources: [] },
+        { event_id: 'e1', valid_from: '2024-02-01', published_on: '2024-02-01', sources: [] },
+      ],
+      notices: [
+        expect.stringContaining('Gazzetta Ufficiale publication dates'),
+        expect.stringContaining('no source act'),
+      ],
+    });
+    expect((withEmpty as { notices: string[] }).notices).toHaveLength(2);
+
+    const sourcedOnly = success(
+      await runToolContract(listVersionsTool, { job_token: job40, offset: 2, limit: 2 }),
+    );
+    expect(sourcedOnly).toMatchObject({
+      status: 'ready',
+      versions: [{ event_id: 'e0', valid_from: '2000-01-10', published_on: '2000-01-10' }],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
+    });
+    expect((sourcedOnly as { notices: string[] }).notices).toHaveLength(1);
+
+    const pastEnd = success(
+      await runToolContract(listVersionsTool, { job_token: job40, offset: 9 }),
+    );
+    expect(pastEnd).toMatchObject({
+      status: 'ready',
+      total: 3,
+      versions: [],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
+    });
+    expect((pastEnd as { notices: string[] }).notices).toHaveLength(1);
+
+    const filteredEmpty = success(
+      await runToolContract(listVersionsTool, {
+        job_token: job40,
+        from: '2010-01-01',
+        to: '2010-12-31',
+      }),
+    );
+    expect(filteredEmpty).toMatchObject({
+      status: 'ready',
+      total: 0,
+      versions: [],
+      notices: [expect.stringContaining('Gazzetta Ufficiale publication dates')],
+    });
+    expect((filteredEmpty as { notices: string[] }).notices).toHaveLength(1);
+  });
+
+  it('defaults get_act part from an embedded article and reports distinct act-level not_found reasons', async () => {
+    const row41 = {
+      ...row,
+      codiceRedazionale: '000G0041',
+      dataGU: '2000-01-11',
+      descrizioneAtto: 'LEGGE 1 gennaio 2000, n. 41',
+    };
+    const token41 = '00000000-0000-4000-8000-000000000041';
+    const download41 = `/collections/download/collection-asincrona/${token41}`;
+    const zip41 = exportZip('2000-01-11_000G0041_VIGENZA_2024-07-13_V0.xml', (raw) =>
+      raw
+        .replace('2000/01/05/000G0001', '2000/01/11/000G0041')
+        .replaceAll('2000-01-05', '2000-01-11')
+        .replace('/legge/stato/2000-01-01/1', '/legge/stato/2000-01-01/41')
+        .replace(/<attachments>.*<\/attachments>/s, ''),
+    );
+    exchanges.push(
+      ['/ricerca/avanzata', page([row41]), { denominazioneAtto: 'LEGGE', numeroProvvedimento: 41 }],
+      ['/ricerca-asincrona/nuova-ricerca', new Response(token41, { status: 202 })],
+      [
+        '/ricerca-asincrona/conferma-ricerca',
+        Response.json({ stato: 2 }, { headers: { 'Retry-After': '0' } }),
+      ],
+      [
+        `/ricerca-asincrona/check-status/${token41}`,
+        new Response(null, {
+          status: 303,
+          headers: { 'x-ipzs-location': apiPrefix + download41 },
+        }),
+      ],
+      [download41, new Response(zip41)],
+    );
+    const embeddedPart = success(
+      await advance(runToolContract(getActTool, { act: 'art. 1 della L. 41/2000' })),
+    );
+    expect(embeddedPart).toMatchObject({
+      status: 'ready',
+      part: { path: 'Titolo I / Capo I / Art. 1', label: 'Art. 1' },
+    });
+    expect(embeddedPart).not.toHaveProperty('reason');
+    expect(embeddedPart).not.toHaveProperty('defaultPart');
+
+    const callers: Array<(act: string) => Promise<Result>> = [
+      (act) => advance(runToolContract(getProvisionTool, { act, provisions: ['1'] })),
+      (act) => advance(runToolContract(getActTool, { act })),
+      (act) => advance(runToolContract(listVersionsTool, { act })),
+    ];
+    for (const invoke of callers) {
+      const unrecognized = success(await invoke('testo libero')) as {
+        found: boolean;
+        reason: string;
+        guidance: string;
+      };
+      expect(unrecognized).toMatchObject({ found: false, reason: 'unrecognized_citation' });
+
+      const unsupported = success(await invoke('https://example.org/legge')) as {
+        found: boolean;
+        reason: string;
+        guidance: string;
+      };
+      expect(unsupported).toMatchObject({ found: false, reason: 'unsupported_identifier' });
+
+      exchanges.push(['/ricerca/avanzata', page([])], ['/ricerca/avanzata', page([])]);
+      const unknown = success(await invoke('L. 999/2026')) as {
+        found: boolean;
+        reason: string;
+        guidance: string;
+      };
+      expect(unknown).toMatchObject({ found: false, reason: 'unknown_act' });
+      expect(new Set([unrecognized.guidance, unsupported.guidance, unknown.guidance]).size).toBe(3);
+
+      exchanges.push([
+        '/ricerca/avanzata',
+        page([row, { ...row, codiceRedazionale: '000G0011', dataGU: '2000-01-11' }]),
+      ]);
+      const ambiguous = success(await invoke('1/2000'));
+      expect(ambiguous).toMatchObject({ candidates: expect.any(Array) });
+      expect((ambiguous as { candidates: unknown[] }).candidates).toHaveLength(2);
+      expect(ambiguous).not.toHaveProperty('reason');
+    }
   });
 });

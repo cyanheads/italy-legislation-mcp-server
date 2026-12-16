@@ -38,7 +38,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 | Tool | Description |
 |:---|:---|
 | `italylaw_search_acts` | Search acts by Italian words, act type, number, enactment, publication or entry-into-force dates, and consolidation status |
-| `italylaw_lookup_citation` | Resolve Italian citations, code abbreviations, URN:NIR, ELI, and Normattiva links to Gazzetta Ufficiale publications |
+| `italylaw_lookup_citation` | Resolve Italian citations, code abbreviations, URN:NIR, ELI, and Normattiva or Gazzetta Ufficiale links to Gazzetta Ufficiale publications |
 | `italylaw_get_provision` | Read articles, commi, and lettere as originally published or in force on a date |
 | `italylaw_get_act` | Read the current consolidated act as an outline or the full text of one part |
 | `italylaw_list_versions` | List an act's dated lifecycle events with their source instruments and parliamentary bills |
@@ -59,7 +59,7 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 ### `italylaw_lookup_citation` <sub>tool</sub>
 
-- Submit up to 100 citations, including long and short Italian forms (`Legge 1° dicembre 1970, n. 898`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR, ELI, and Normattiva URLs.
+- Submit up to 100 citations, including long and short Italian forms (`Legge 1° dicembre 1970, n. 898`, `art. 3-bis della L. 241/1990`), code aliases (`Cost.`, `c.c.`, `c.p.`, `c.p.c.`, `c.p.p.`), URN:NIR (including trailing empty `!vig=`), ELI (including Gazzetta Ufficiale `/sg`), and Normattiva or Gazzetta Ufficiale page URLs.
 - Other forms include `legge n. 241 del 1990`, `R.D.L. 1796/1925`, `cod. pen.`, `cod. proc. civ.` and `preleggi` (annex 1 of R.D. 262/1942). `italylaw_list_reference` lists the code aliases, including `C.d.S.`, `TUIR`, `c.nav.` and `c.p.a.`, with their article locations. A two-digit year searches 19YY and also 20YY when that year has begun in Rome. Select a Gazzetta publication from the candidates when both match.
 - Each result is `found` (with `act`, a reusable `act_ref`, and any `provision` and `date_selection` the citation names), `ambiguous` (with `candidates`), or `not_found` with a typed `reason`
 - Each call processes up to 25 citations within 50 seconds. Resubmit `unprocessed` to continue in the original order.
@@ -68,36 +68,36 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 ### `italylaw_get_provision` <sub>tool</sub>
 
-- `act` (GU coordinates, or a citation, URN:NIR, ELI, or Normattiva URL) plus up to 10 `provisions` per call, as text (`art. 3-bis, comma 1, lettera a`) or `{ article, suffix, annex, comma, letter }`; a citation that names an article can stand alone. `annex` counts the attachments in the order Normattiva publishes them, so an unnumbered one such as an index makes it higher than the printed number
+- `act` (GU coordinates, or a citation, URN:NIR, ELI, or Normattiva or Gazzetta Ufficiale URL) plus up to 10 `provisions` per call, as text (`art. 3-bis, comma 1, lettera a`, including decimal articles such as `518.1` and `416-bis.1` and suffixes `bis`–`tricies`) or `{ article, suffix, annex, comma, letter }`; a citation that names an article can stand alone. `annex` counts the attachments in the order Normattiva publishes them, so a preceding unnumbered attachment such as an index shifts later annexes above their printed number (and a printed number can return an earlier annex instead of missing). `allegato N` translates where an offset is recorded (D.Lgs. 104/2010) and emits a notice otherwise
 - `as_of` (a Rome calendar date) or `original: true`, defaulting to the text in force today in Rome; `outline: true` lists an article's addressable commi, and a whole article over 12,000 characters with several commi comes back as that outline
-- Dated and original text needs an act with a `urn`. Acts without one, and regi decreti-legge, are read only in their current form: a dated read answers when that form was already in force, and otherwise the result links the official page
-- Each result is `found` (with `text_markdown`, `valid_from` / `valid_to`, `scheduled`, and `text_source`), `not_found` with a typed `reason`, `ambiguous`, `outline`, `upstream_refused`, or `unsupported_address`; selectors past the cap or the 50-second budget return in `unprocessed`
-- A `partial: true` outline can end before the article does. Use `italylaw_get_act` for the full current article or follow the official link for the original or dated version. Plain-text articles with no printed comma numbers can still be read as a whole.
+- Arbitrary historical `as_of` dates need an act with a `urn` accepted by Normattiva's article API. Acts without one, and regi decreti-legge, are read in both their current and original (`original: true`) forms, including during *vacatio legis*: a dated read answers when the current form was already in force, and otherwise the result suggests `original: true` or links the official page
+- Each result is `found` (with `text_markdown`, `valid_from` / `valid_to`, `scheduled`, and `text_source`), `not_found` with a typed `reason`, `ambiguous`, `outline`, `upstream_refused`, or `unsupported_address`; act-level misses also carry a typed `reason`, and selectors past the cap or the 50-second budget return in `unprocessed`
+- A `partial: true` outline can end before the article does. Use `italylaw_get_act` for the full current article or follow the official link for the original or dated version. Plain-text articles with no printed comma numbers can still be read as a whole, and annexes without numbered articles can be read with `article: "1"` (plus an optional suffix)
 
 ---
 
 ### `italylaw_get_act` <sub>tool</sub>
 
-- `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. Omit `part` for the whole outline
-- For a large code, start with `depth: 1`. A node with `children_omitted` has more entries. Pass its `path` as `part` with `outline: true, depth: 2` to see its immediate children.
+- `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. When `act` embeds an article, it sets the default `part`; when `act` names a verified code annex (such as `c.c.`, `c.p.`, or `c.p.a.`), article selectors in `part` scope to that code instead of falling back to the approving decree. Omit `part` for the whole outline
+- For a large code, start with `depth: 1`; per-article code and annex attachments are grouped under their parent attachment for compact top-level outlines. A node with `children_omitted` has more entries. Pass its `path` as `part` with `outline: true, depth: 2` to see its immediate children.
 - Reads the current text only, from Normattiva's Akoma Ntoso export. An unamended act published but not yet in force returns its published text with `scheduled: true` and its entry-into-force date as `expression_date`. `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
-- `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label), `not_found`, or `ambiguous`
+- `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label or near-matching attachment articles and annex labels), `not_found` (with a typed `reason`), or `ambiguous`
 
 ---
 
 ### `italylaw_list_versions` <sub>tool</sub>
 
-- `act` or a pending `job_token` (shared with `italylaw_get_act`), with inclusive `from` / `to` event dates; `limit` (default 25) and `offset` page the events, newest first
-- Each version carries `valid_from`, `event_id`, and `sources[]`, the instruments behind the event with a URN where derivable; `bills[]` lists parliamentary bills and `coverage_from` the original GU publication date
-- The dates are act-level lifecycle events; for one article's wording on a date, use `italylaw_get_provision`
+- `act` or a pending `job_token` (shared with `italylaw_get_act`), with inclusive `from` / `to` instrument GU publication dates; `limit` (default 25) and `offset` page the events, newest first
+- Each version carries `published_on` (the same date as `valid_from`), `event_id`, and `sources[]`, the instruments behind the event with a URN where derivable; `bills[]` lists parliamentary bills, `coverage_from` gives the original GU publication date, and `ready` responses carry `notices` (documenting GU publication-date semantics, plus a note when any event on the page has no linked source act, such as a court ruling or GU notice)
+- Event dates are the underlying instrument's Gazzetta Ufficiale publication dates, not entry-into-force dates (article text can change later); for one article's wording and validity dates, use `italylaw_get_provision`
 
 ---
 
 ### `italylaw_track_changes` <sub>tool</sub>
 
-- Inclusive `from` and `to` Rome dates, both or neither; omitted, today and the six days before. `limit` (default 25) and `offset` page the rows, newest change first
+- Inclusive `from` and `to` Rome dates, both or neither; omitted, today and the six days before. `limit` (default 25) and `offset` page the rows, newest change first. By default, unfiltered multi-day windows report each act only at its latest change in each window read and include a notice when the window has changes; pass `all_changes: true` (or query single-day windows) to scan active change dates for earlier changes as well
 - To find the acts a decree amended, pass its citation or GU coordinates as `modified_by` and start the window at its GU publication date. The total and pages cover changes that name that decree.
-- Each row is one act and change date (`last_modified`) with `modifiers[]`, each a Gazzetta code whose `resolution` is `resolved` (with the modifying `act`), `notice_code`, `unresolved`, or `temporarily_unavailable`
+- Each row is one act and change date (`last_modified`) with `modifiers[]`, each a code whose `resolution` is `resolved` (with the modifying `act`), `constitutional_court` (parsed `T-` ruling with `ruling: { number, year, label }`), `notice_code`, `unresolved`, or `temporarily_unavailable`
 - A single day that fills Normattiva's change feed fails as `change_window_overflow`, naming the day and the windows that skip it; a window too large to read within the call deadline fails as `change_window_too_expensive`, so split it
 
 ---

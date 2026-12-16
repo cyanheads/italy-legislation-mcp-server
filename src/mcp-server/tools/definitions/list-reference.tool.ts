@@ -154,9 +154,11 @@ export const listReferenceTool = tool('italylaw_list_reference', {
       ...(wants('identifiers')
         ? {
             identifiers: [
-              'URN example: urn:nir:stato:legge:1990-08-07;241~art3bis!vig=2005-01-01. Insert :2 before ~art for annex 2, counting annexes in the order Normattiva publishes the attachments; @originale selects the original version.',
-              'ELI /eli/id/YYYY/MM/DD/CODICE/CONSOLIDATED combines the GU publication date with the codice redazionale. The same two fields identify a publication even when its URN is ambiguous.',
-              'Article (articolo), paragraph (comma) and letter (lettera) selectors preserve Italian numbering. Double parentheses ((…)) mark amended text.',
+              'URN example: urn:nir:stato:legge:1990-08-07;241~art3bis!vig=2005-01-01. Insert :2 before ~art for annex 2, counting annexes in the order Normattiva publishes the attachments; @originale selects the original version, and an empty !vig= leaves the version unselected.',
+              'ELI /eli/id/YYYY/MM/DD/CODICE/CONSOLIDATED (or /ORIGINAL) on Normattiva and /eli/id/YYYY/MM/DD/CODICE/sg on Gazzetta Ufficiale combine the GU publication date with the codice redazionale. The same two fields identify a publication even when its URN is ambiguous.',
+              'Normattiva and Gazzetta Ufficiale detail URLs (such as caricaDettaglioAtto) carrying atto.dataPubblicazioneGazzetta and atto.codiceRedazionale are parsed without fetching. On Normattiva links, tipoDettaglio=originario selects the original text and dataVigenza=DD/MM/YYYY selects a date (originario wins when both appear); Gazzetta Ufficiale links select no version.',
+              'Article (articolo), paragraph (comma) and letter (lettera) selectors preserve Italian numbering, including Latin suffixes from bis through tricies (including nonies, quindecies, sexdecies, duodevicies, undevicies, and vicies-semel), and positive decimals on article and suffix selectors (such as 518.1 or 416-bis.1). Double parentheses ((…)) mark amended text.',
+              'In structured selectors, annex is the 1-based attachment position published by Normattiva. In text citations, allegato N translates where a printed-annex offset is recorded (D.Lgs. 104/2010 shifts by +1) and otherwise stays position N with a notice. For an annex without numbered articles, pass article "1" (with an optional suffix, such as septies for Allegato II-septies) and omit comma and letter.',
             ],
           }
         : {}),

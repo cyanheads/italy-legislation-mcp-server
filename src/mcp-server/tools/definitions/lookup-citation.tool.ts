@@ -19,7 +19,7 @@ const cappedBatches = createCounter(
 /** Resolve citations into identifiers accepted by act, provision and version tools. */
 export const lookupCitationTool = tool('italylaw_lookup_citation', {
   title: 'Resolve Italian legislation citations',
-  description: `Resolve Italian statutory citations, code abbreviations, URN:NIR, ELI, and Normattiva links to publication coordinates. Up to ${CITATION_BATCH_LIMIT} citations are processed per call. For italylaw_get_provision, pass act_ref as act, provision as an item in provisions, and the returned date selection as as_of or original. For the current act or its lifecycle, pass act_ref to italylaw_get_act or italylaw_list_versions. Resubmit any unprocessed citations.`,
+  description: `Resolve Italian statutory citations, code abbreviations, URN:NIR, ELI, and Normattiva or Gazzetta Ufficiale page and ELI links to publication coordinates. Up to ${CITATION_BATCH_LIMIT} citations are processed per call. For italylaw_get_provision, pass act_ref as act, provision as an item in provisions, and the returned date selection as as_of or original. For the current act or its lifecycle, pass act_ref to italylaw_get_act or italylaw_list_versions. Resubmit any unprocessed citations.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.strictObject({
     citations: z
@@ -44,7 +44,11 @@ export const lookupCitationTool = tool('italylaw_lookup_citation', {
       .describe(
         'Original citations deferred by the per-call cap or lookup deadline, in input order. Resubmit these citations.',
       ),
-    notices: z.array(z.string()).describe('Notes about availability and continuing the lookup.'),
+    notices: z
+      .array(z.string())
+      .describe(
+        'Notes about availability, unshifted printed-annex positions, and continuing the lookup.',
+      ),
     source: sourceSchema.describe('Normattiva Open Data attribution and legal notice.'),
   }),
   errors: [

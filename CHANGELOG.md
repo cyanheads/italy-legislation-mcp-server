@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.8](changelog/0.2.x/0.2.8.md) — 2026-12-20
+
+Act outlines use chapter headings and recognize sole articles. Pending Normattiva exports return a resume token after a shorter polling window.
+
 ## [0.2.7](changelog/0.2.x/0.2.7.md) — 2026-12-16
 
 Read unarticled annexes, D.Lgs. 36/2023 annexes, R.D.L. and no-URN original text, and decimal or extended-suffix articles; group code annex outlines and scope article lookups; link EU directives and regulations to EUR-Lex; accept Normattiva and GU page URLs; and scan all change dates and parse T- rulings.

@@ -220,9 +220,8 @@ const refreshRequired = Symbol('refresh_required');
 
 async function advance(
   job: Job,
-  waitSeconds: number,
   today: ISODate,
-  hardLimit: number,
+  pollUntil: number,
   caller: AbortSignal,
   deadline: AbortSignal,
   defaultPart?: string,
@@ -247,7 +246,6 @@ async function advance(
       }
       job.state = { phase: 'confirm', providerToken: submission.token };
     }
-    let pollUntil: number | undefined;
     while ('providerToken' in job.state) {
       signal.throwIfAborted();
       const state: Extract<ProviderState, { providerToken: string }> = job.state;
@@ -289,15 +287,13 @@ async function advance(
         job.state = { phase: 'poll', providerToken };
         continue;
       }
-      pollUntil ??= Math.min(hardLimit, Date.now() + waitSeconds * 1000);
       const nextPoll = Math.max(Date.now(), job.nextPollAt);
       if (nextPoll >= pollUntil) return pending(job, defaultPart);
       const wait = nextPoll - Date.now();
       if (wait > 0) await delay(wait, undefined, { signal });
-      const pollSignal = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(Math.max(1, pollUntil - Date.now())),
-      ]);
+      const remainingMs = pollUntil - Date.now();
+      if (remainingMs <= 0) return pending(job, defaultPart);
+      const pollSignal = AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]);
       let status: NormattivaExportStatus;
       try {
         status = await api.exportStatus(providerToken, pollSignal);
@@ -356,7 +352,8 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
     throw validationError('Pass exactly one of act or job_token.', { reason: 'invalid_selection' });
   }
   const deadline = AbortSignal.timeout(deadlineMs);
-  const hardLimit = Date.now() + deadlineMs;
+  // Setup and a replacement for a stale archive both spend the same polling budget.
+  const pollUntil = Date.now() + input.wait_seconds * 1000;
   const signal = AbortSignal.any([caller, deadline]);
   const today = romeToday();
   sweep();
@@ -442,28 +439,12 @@ export async function getExport(input: ExportInput, caller: AbortSignal): Promis
   }
   job ??= makeJob(act, owner, annex);
   if (!job) return busy(act);
-  const first = await advance(
-    job,
-    input.wait_seconds,
-    today,
-    hardLimit,
-    caller,
-    deadline,
-    defaultPart,
-  );
+  const first = await advance(job, today, pollUntil, caller, deadline, defaultPart);
   if (first !== refreshRequired) return first;
   const replacement =
     (key !== undefined ? byAct.get(key) : undefined) ?? makeJob(act, owner, annex);
   if (!replacement) return busy(act);
-  const refreshed = await advance(
-    replacement,
-    input.wait_seconds,
-    today,
-    hardLimit,
-    caller,
-    deadline,
-    defaultPart,
-  );
+  const refreshed = await advance(replacement, today, pollUntil, caller, deadline, defaultPart);
   if (refreshed !== refreshRequired) return refreshed;
   throw serviceUnavailable('Normattiva returned an export from an earlier extraction day.', {
     reason: 'upstream_unavailable',

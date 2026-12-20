@@ -41,9 +41,9 @@ export const exportInputFields = {
     .int()
     .min(0)
     .max(45)
-    .default(45)
+    .default(30)
     .describe(
-      'Poll for up to this many seconds after submission and confirmation. Zero submits and confirms without polling.',
+      'Stop polling this many seconds from the start of the call. Zero submits and confirms without polling. Setup and download can outlast this budget.',
     ),
 };
 

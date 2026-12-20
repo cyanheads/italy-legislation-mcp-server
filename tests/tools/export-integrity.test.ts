@@ -79,7 +79,21 @@ function pendingToken(result: Result): string {
   return token;
 }
 
-function queueStart() {
+/** Hold one request until the transport aborts it, exposing the actual upstream signal. */
+function stallNextRead() {
+  const started = Promise.withResolvers<AbortSignal>();
+  fetch.mockImplementationOnce(async (_url, init) => {
+    const signal = init?.signal;
+    if (!signal) throw new Error('Expected an upstream cancellation signal');
+    started.resolve(signal);
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  return started.promise;
+}
+
+function queueStart(retryAfterSeconds = 0) {
   responses.push(
     Response.json({
       numeroAttiTrovati: 1,
@@ -94,7 +108,10 @@ function queueStart() {
       ],
     }),
     new Response(providerToken, { status: 202 }),
-    Response.json({ stato: 6 }, { status: 202, headers: { 'Retry-After': '0' } }),
+    Response.json(
+      { stato: 6 },
+      { status: 202, headers: { 'Retry-After': String(retryAfterSeconds) } },
+    ),
   );
 }
 
@@ -148,6 +165,106 @@ it.each([
     });
   },
 );
+
+it('preserves Retry-After without polling at zero and accepts an explicit 45-second resume', async () => {
+  queueStart(26);
+  const pending = await advance(runToolContract(getActTool, { act, wait_seconds: 0 }));
+  const token = pendingToken(pending);
+  expect(pending.structuredContent).toMatchObject({ retry_after_seconds: 26 });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(26_000);
+  queueDownload(exportZip());
+  ready(await advance(runToolContract(listVersionsTool, { job_token: token, wait_seconds: 45 })));
+  expect((await runToolContract(listVersionsTool, { act, wait_seconds: 46 })).isError).toBe(true);
+});
+
+it.each([getActTool, listVersionsTool])(
+  '$name stops an in-flight poll at the default cutoff and resumes the same job',
+  async (tool) => {
+    // The request pacer starts the third status read at 12.5 s, inside its 20 s HTTP timeout.
+    using _timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    queueStart();
+    for (let i = 0; i < 2; i++) {
+      responses.push(Response.json({ stato: 6 }, { status: 202, headers: { 'Retry-After': '0' } }));
+    }
+    const call = runToolContract(tool, { act });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    const started = stallNextRead();
+    await vi.advanceTimersByTimeAsync(18_999);
+    const signal = await started;
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    const token = pendingToken(await call);
+    queueDownload(exportZip());
+    ready(await advance(runToolContract(getActTool, { job_token: token })));
+  },
+);
+
+it('returns the provider delay when the first poll falls exactly at the cutoff', async () => {
+  queueStart(25);
+  const pending = await advance(runToolContract(getActTool, { act }));
+  const token = pendingToken(pending);
+  expect(pending.structuredContent).toMatchObject({ retry_after_seconds: 25 });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(25_000);
+  queueDownload(exportZip());
+  ready(await advance(runToolContract(listVersionsTool, { job_token: token })));
+});
+
+it('propagates caller cancellation during a poll and leaves the continuation usable', async () => {
+  queueStart();
+  const token = pendingToken(await advance(runToolContract(getActTool, { act, wait_seconds: 0 })));
+  const caller = new AbortController();
+  const started = stallNextRead();
+  const call = runToolContract(
+    listVersionsTool,
+    { job_token: token },
+    { context: { signal: caller.signal } },
+  );
+  const signal = await advance(started);
+  caller.abort(new DOMException('Export canceled.', 'AbortError'));
+  const canceled = await call;
+  expect(signal.aborted).toBe(true);
+  expect(canceled.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.RequestCancelled },
+  });
+  expect(text(canceled)).toContain('Export canceled.');
+  queueDownload(exportZip());
+  ready(await advance(runToolContract(getActTool, { job_token: token })));
+});
+
+it('counts setup time against an explicit wait but still confirms the job', async () => {
+  queueStart();
+  const token = pendingToken(
+    await advance(runToolContract(listVersionsTool, { act, wait_seconds: 4 })),
+  );
+  expect(fetch).toHaveBeenCalledTimes(3);
+  queueDownload(exportZip());
+  ready(await advance(runToolContract(getActTool, { job_token: token })));
+});
+
+it('shares the original cutoff when a stale download requires a replacement', async () => {
+  queueStart();
+  queueDownload(exportZip('2000-01-05_000G0001_VIGENZA_2024-07-12_V0.xml'));
+  responses.push(
+    new Response(providerToken, { status: 202 }),
+    Response.json({ stato: 6 }, { status: 202, headers: { 'Retry-After': '0' } }),
+  );
+  const [result] = await Promise.all([
+    runToolContract(getActTool, { act, wait_seconds: 11 }),
+    vi.advanceTimersByTimeAsync(20_000),
+  ]);
+  const token = pendingToken(result);
+  expect(fetch).toHaveBeenCalledTimes(7);
+  queueDownload(exportZip());
+  ready(await advance(runToolContract(listVersionsTool, { job_token: token })));
+});
 
 it('keeps consolidation and lifecycle dates distinct on both export tools', async () => {
   queueStart();
@@ -540,23 +657,16 @@ it('lets a live cache waiter revalidate after the request owning the first check
     readExportArchive(exportZip(), act, today, new AbortController().signal),
   );
   cacheCurrentExport(act, archive, Date.now() - 600_001);
-  const started = Promise.withResolvers<void>();
-  fetch.mockImplementationOnce(async (_url, init) => {
-    const signal = init?.signal;
-    if (!signal) throw new Error('Expected upstream cancellation signal');
-    started.resolve();
-    return new Promise<Response>((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-  });
+  const started = stallNextRead();
   const leader = new AbortController();
   const first = getValidatedExport(act, today, leader.signal);
   const rejected = expect(first).rejects.toMatchObject({ name: 'AbortError' });
-  await advance(started.promise);
+  const signal = await advance(started);
   const waiting = getValidatedExport(act, today, new AbortController().signal);
   responses.push(Response.json({ listaAtti: [], numeroAttiTrovati: 0 }));
   leader.abort();
   await rejected;
+  expect(signal.aborted).toBe(true);
   expect(await advance(waiting)).toMatchObject({
     document: { identity: act },
     extracted_on: today,

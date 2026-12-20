@@ -704,7 +704,28 @@ it('reads the first article of an attachment printed under a lower number than i
   });
 });
 
-it('explains attachment numbering when an annex the caller chose lacks the article', async () => {
+it('keeps the requested positions without sending callers past the last attachment on consecutive misses', async () => {
+  discoverCpa();
+  const provisions = [6, 7].map((annex) => ({ article: '1', annex }));
+  for (const { annex } of provisions) {
+    requests.push([
+      '/atto/dettaglio-atto',
+      missingDiagnostic(cpa.codice_redazionale, 1, 'flagTipoArticolo', annex),
+      { idArticolo: 1, flagTipoArticolo: annex },
+    ]);
+  }
+  const result = await provision({ act: cpa, provisions });
+  expect(result.data).toMatchObject({
+    results: provisions.map((address) => ({
+      address,
+      status: 'not_found',
+      reason: 'article_absent',
+      guidance: expectedArticleAbsent,
+    })),
+  });
+});
+
+it('offers the same outline and amendment lookup for missing articles inside and outside annexes', async () => {
   discoverCpa();
   const cpaMiss = (idArticolo: number, annex: number) =>
     Response.json(
@@ -727,17 +748,7 @@ it('explains attachment numbering when an annex the caller chose lacks the artic
   expect(result.data).toMatchObject({
     results: Array(3).fill({ status: 'not_found', reason: 'article_absent' }),
   });
-  const [chosen, codeAnnex, mainText] = guidances(result.data);
-  expect(chosen).toMatch(/order of the act's attachments/);
-  expect(chosen).toContain('retry with annex 2');
-  expect(chosen).toContain('italylaw_get_act');
-  expect(chosen).toContain('amending acts that changed the text');
-  expect(chosen).not.toContain('for validity dates');
-  for (const guidance of [codeAnnex, mainText]) {
-    expect(guidance).toBe(
-      'Call italylaw_get_act for the article outline or italylaw_list_versions for the amending acts that changed the text.',
-    );
-  }
+  expect(guidances(result.data)).toEqual(Array(3).fill(expectedArticleAbsent));
 });
 
 it.each([1, 3])(
@@ -2111,7 +2122,7 @@ it('shifts printed allegato 1-4 of D.Lgs. 104/2010 to attachments 2-5 without no
     notices: [],
   });
 
-  // Shifted article_absent omits the retry-with-annex-N+1 advice.
+  // A printed selector already mapped to its position gets the same miss guidance.
   discoverCpa();
   requests.push([
     '/atto/dettaglio-atto',
@@ -2440,7 +2451,7 @@ it('renders unarticled annexes, INDICE ALLEGATI, and item-level unsupported_addr
   expect((arabic.data as { notices: string[] }).notices[0]).toContain('ALLEGATO 1');
 });
 
-it('reads D.Lgs. 36/2023 annexes via flagTipoArticolo, falls back on unconfirmed URN misses, and gates N+1 advice', async () => {
+it('reads D.Lgs. 36/2023 annexes via flagTipoArticolo, falls back only on unconfirmed URN misses and preserves miss guidance', async () => {
   setClockAtLeast('2026-12-06T12:10:00Z');
   // Current-date annex read via coordinates.
   requests.push(
@@ -2525,7 +2536,7 @@ it('reads D.Lgs. 36/2023 annexes via flagTipoArticolo, falls back on unconfirmed
     results: [{ status: 'found', valid_from: '2023-04-01', valid_to: '2024-12-30' }],
   });
 
-  // Own-publication 404 suggests N+1; unconfirmed miss (after coords failure or leading-zero without coords) omits N+1 and honors currentFormFailed.
+  // A confirmed miss needs no coordinates lookup. A failed fallback suppresses later attempts.
   requests.push(
     ['/ricerca/avanzata', verbatimJson(capturedSearchDlgs36)],
     ['/atto/dettaglio-atto-urn', missingDiagnostic('23G00044', 1, 'artP', 99)],
@@ -2548,14 +2559,7 @@ it('reads D.Lgs. 36/2023 annexes via flagTipoArticolo, falls back on unconfirmed
     ],
     as_of: '2025-01-01',
   });
-  const [ownGuidance, failedCoordsGuidance, skippedCoordsGuidance, leadingZeroGuidance] = guidances(
-    misses.data,
-  );
-  expect(ownGuidance).toContain('retry with annex 100');
-  for (const unconfirmed of [failedCoordsGuidance, skippedCoordsGuidance, leadingZeroGuidance]) {
-    expect(unconfirmed).toBe(expectedArticleAbsent);
-    expect(unconfirmed).not.toContain('retry with annex');
-  }
+  expect(guidances(misses.data)).toEqual(Array(4).fill(expectedArticleAbsent));
 });
 
 it('reads original text and higher-ordinal suffixes via coordinates for R.D.L., DCT, and L. 241/1990', async () => {

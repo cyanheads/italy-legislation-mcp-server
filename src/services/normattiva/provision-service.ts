@@ -141,7 +141,6 @@ async function readOne(
   today: ISODate,
   outline: boolean,
   readArticle: ReturnType<typeof createArticleReader>,
-  shifted: boolean,
 ): Promise<ReadOutcome> {
   const readsVersions = articleApiUrn(act) !== undefined;
   if (date.kind === 'date' && date.as_of < act.data_gu) {
@@ -281,13 +280,7 @@ async function readOne(
           status: 'not_found',
           address,
           reason: 'article_absent',
-          guidance:
-            address.annex !== undefined &&
-            result.ownPublication &&
-            !isCodeAnnex(act, address.annex) &&
-            !shifted
-              ? `Annex numbers follow the order of the act's attachments on Normattiva, so after an unnumbered one such as an index, each annex sits above its printed number. If ${address.annex} is the printed number, retry with annex ${address.annex + 1}. Otherwise call italylaw_get_act for the article outline or italylaw_list_versions for the amending acts that changed the text.`
-              : articleAbsent,
+          guidance: articleAbsent,
         },
       };
     case 'not_yet_in_force': {
@@ -478,7 +471,6 @@ export async function getProvision(
         today,
         input.outline ?? false,
         readArticle,
-        shifted,
       );
       signal.throwIfAborted();
       results.push(outcome.result);

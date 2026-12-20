@@ -80,7 +80,8 @@ The [Italian legislation guide](./skills/italy-legislation-guide/SKILL.md) cover
 
 - `act` or a pending `job_token`; `part` takes an exact outline `path` or an unambiguous article, section, preamble, or annex label, and `outline: true` narrows the outline to that part. When `act` embeds an article, it sets the default `part`; when `act` names a verified code annex (such as `c.c.`, `c.p.`, or `c.p.a.`), article selectors in `part` scope to that code instead of falling back to the approving decree. Omit `part` for the whole outline
 - For a large code, start with `depth: 1`; per-article code and annex attachments are grouped under their parent attachment for compact top-level outlines. A node with `children_omitted` has more entries. Pass its `path` as `part` with `outline: true, depth: 2` to see its immediate children.
-- Reads the current text only, from Normattiva's Akoma Ntoso export. An unamended act published but not yet in force returns its published text with `scheduled: true` and its entry-into-force date as `expression_date`. `wait_seconds` (0–45, default 45) bounds polling, and an export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
+- Reads the current text only, from Normattiva's Akoma Ntoso export. An unamended act published but not yet in force returns its published text with `scheduled: true` and its entry-into-force date as `expression_date`.
+- Both export tools count `wait_seconds` (0–45, default 30) from the start of each call. Zero submits and confirms without polling. Setup and download can outlast the polling budget. An export still running returns `status: "pending"` with a `job_token` and `retry_after_seconds`
 - `status` is `ready`, `pending`, `busy`, `part_not_found` (with `candidate_paths` for an ambiguous label or near-matching attachment articles and annex labels), `not_found` (with a typed `reason`), or `ambiguous`
 
 ---

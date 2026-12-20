@@ -14,10 +14,16 @@ import {
   exportOwner,
 } from '../export-schemas.js';
 
+const legalLabel = z
+  .string()
+  .describe(
+    'Printed label. For a chapter numbered with a dash, use the heading, then the source ID, then "chapter".',
+  );
+
 const outlineNode = z
   .strictObject({
     kind: z.string().describe('Structural level of the act or attachment.'),
-    label: z.string().describe('Printed legal label.'),
+    label: legalLabel,
     heading: z.string().optional().describe('Printed heading where present.'),
     path: z.string().describe('Exact path to pass as part.'),
     first_article: z.string().optional().describe('First article label within this section.'),
@@ -95,7 +101,7 @@ export const getActTool = tool('italylaw_get_act', {
     part: z
       .strictObject({
         path: z.string().describe('Exact outline path for this selection.'),
-        label: z.string().describe('Printed legal label.'),
+        label: legalLabel,
         heading: z.string().optional().describe('Printed heading where present.'),
         text_markdown: z
           .string()

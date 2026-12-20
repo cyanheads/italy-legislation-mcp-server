@@ -103,6 +103,8 @@ function project(node: XmlElement | string): (LegalNode | string)[] {
       printed ||= (annexNumber && `Allegato ${annexNumber}`) || annexName || 'Allegato';
     }
     const heading = label(headingNode);
+    const placeholder = kind === 'chapter' && printed === '-';
+    if (placeholder) printed = heading || id || kind;
     const headingMarkdown = headingNode
       ? headingNode.children.flatMap(project).join('').trim()
       : undefined;
@@ -130,6 +132,7 @@ function project(node: XmlElement | string): (LegalNode | string)[] {
       {
         kind,
         label: printed || defaultLabels.get(kind) || '',
+        ...(placeholder && { placeholder: true }),
         ...(id && { id }),
         ...(heading && { heading }),
         ...(headingMarkdown && { headingMarkdown }),

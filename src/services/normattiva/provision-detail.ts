@@ -23,6 +23,7 @@ import {
   type LegalNode,
   legalLabel,
   mayBeFirstArticleFragment,
+  printedAnnexPattern,
   selectProvision,
 } from '../../domain/legal-text.js';
 import {
@@ -132,7 +133,6 @@ function invalidArticle(message: string) {
 }
 
 const absenceMarker = /^NON ANCORA ESISTENTE O VIGENTE[.!]?$/i;
-const printedAnnexPattern = /^allegato\s+(\d+)(?:\.|\s|$)/i;
 const maxInt32 = 2_147_483_647;
 const maxDecimal = 214_748_363; // Keeps 10 * (decimal + 1) <= 2_147_483_647.
 

@@ -606,7 +606,7 @@ describe('MCP provision contract', () => {
     });
   });
 
-  it('rejects an attachment explicitly labeled as a different annex', async () => {
+  it('reports the printed n. heading once across cache hits and structured selectors', async () => {
     discovery();
     exchanges.push([
       '/atto/dettaglio-atto-urn',
@@ -614,35 +614,77 @@ describe('MCP provision contract', () => {
         data: {
           atto: {
             titolo: row.descrizioneAtto,
-            tipoProvvedimentoCodice: 'PLE',
-            annoProvvedimento: 2000,
-            meseProvvedimento: 1,
-            giornoProvvedimento: 1,
-            numeroProvvedimento: 1,
             codiceRedazionale: row.codiceRedazionale,
             dataGU: row.dataGU,
-            articoloHtml:
-              '<span class="attachment-just-text">Allegato 2<br>Art. 37<br>Testo diverso.</span>',
+            articoloHtml: '<span class="attachment-just-text">Allegato n. 1<br>Testo.</span>',
             articoloDataInizioVigenza: '20240101',
             articoloDataFineVigenza: '99999999',
           },
         },
       }),
-      { urn: 'urn:nir:stato:legge:2000-01-01;1:1~art37!vig=2024-06-01' },
+      { urn: 'urn:nir:stato:legge:2000-01-01;1:1~art1!vig=2024-06-02' },
     ]);
-    failure(
+    const selector = 'art. 1, allegato n. 1';
+    const result = success(
       await advance(
         runToolContract(getProvisionTool, {
           act: coordinates,
-          provisions: [{ article: '37', annex: 1 }],
-          as_of: '2024-06-01',
+          provisions: [{ article: '1', annex: 1 }, selector, selector],
+          as_of: '2024-06-02',
         }),
       ),
-      JsonRpcErrorCode.SerializationError,
-      'unexpected_upstream_response',
-      'official act link',
     );
+    const found = { status: 'found', label: 'Allegato n. 1' };
+    expect(result).toMatchObject({
+      notices: [expect.stringContaining('the returned attachment prints ALLEGATO 1.')],
+      results: [found, found, found],
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    ['Allegato 2<br>Art. 37', '37'],
+    ['Allegato n.2<br>Art. 37', '37'],
+    ['Allegato n 2', '1'],
+  ])(
+    'rejects an attachment explicitly labeled as a different annex with %s',
+    async (heading, number) => {
+      discovery();
+      exchanges.push([
+        '/atto/dettaglio-atto-urn',
+        Response.json({
+          data: {
+            atto: {
+              titolo: row.descrizioneAtto,
+              tipoProvvedimentoCodice: 'PLE',
+              annoProvvedimento: 2000,
+              meseProvvedimento: 1,
+              giornoProvvedimento: 1,
+              numeroProvvedimento: 1,
+              codiceRedazionale: row.codiceRedazionale,
+              dataGU: row.dataGU,
+              articoloHtml: `<span class="attachment-just-text">${heading}<br>Testo diverso.</span>`,
+              articoloDataInizioVigenza: '20240101',
+              articoloDataFineVigenza: '99999999',
+            },
+          },
+        }),
+        { urn: `urn:nir:stato:legge:2000-01-01;1:1~art${number}!vig=2024-06-01` },
+      ]);
+      failure(
+        await advance(
+          runToolContract(getProvisionTool, {
+            act: coordinates,
+            provisions: [{ article: number, annex: 1 }],
+            as_of: '2024-06-01',
+          }),
+        ),
+        JsonRpcErrorCode.SerializationError,
+        'unexpected_upstream_response',
+        'official act link',
+      );
+    },
+  );
 
   it('rejects incompatible date fields and returns a miss before publication', async () => {
     failure(
@@ -1079,6 +1121,60 @@ describe('MCP act and lifecycle contracts', () => {
         expectedHint,
       );
       expect(text(result)).not.toContain('italylaw_lookup_citation');
+    }
+  });
+
+  it('returns the named chapter and printed sole article through get_act', async () => {
+    exchanges.push(
+      ['/ricerca/avanzata', page([row2])],
+      ['/ricerca-asincrona/nuova-ricerca', new Response(providerToken, { status: 202 })],
+      [
+        '/ricerca-asincrona/conferma-ricerca',
+        Response.json({ stato: 2 }, { headers: { 'Retry-After': '0' } }),
+      ],
+      [
+        `/ricerca-asincrona/check-status/${providerToken}`,
+        new Response(null, {
+          status: 303,
+          headers: { 'x-ipzs-location': apiPrefix + downloadPath },
+        }),
+      ],
+      [
+        downloadPath,
+        new Response(
+          exportZip('2000-01-06_000G0002_VIGENZA_2024-07-13_V0.xml', (raw) =>
+            raw
+              .replace('2000/01/05/000G0001', '2000/01/06/000G0002')
+              .replaceAll('2000-01-05', '2000-01-06')
+              .replace('/legge/stato/2000-01-01/1', '/legge/stato/2000-01-01/2')
+              .replace('<num>Capo I</num>', '<num>-</num><heading>Le <b>norme</b></heading>')
+              .replace(
+                '</title>',
+                '<chapter eId="chp_II"><num>-</num><p>Due.</p></chapter><chapter><num>-</num><p>Tre.</p></chapter></title>',
+              )
+              .replace('Art. 1', 'Articolo unico.')
+              .replace('Art. 1', 'Art. 2'),
+          ),
+        ),
+      ],
+    );
+    const result = success(
+      await advance(runToolContract(getActTool, { act: 'L. 2/2000', part: 'art. 1' })),
+    );
+    expect(result).toMatchObject({
+      status: 'ready',
+      part: { label: 'Articolo unico.', path: 'Titolo I / Le norme / Articolo unico.' },
+    });
+    for (const [label, text_markdown] of [
+      ['chp_II', '-\n\nDue.'],
+      ['chapter', '-\n\nTre.'],
+    ]) {
+      exchanges.push(['/ricerca/avanzata', page([row2])]);
+      const path = `Titolo I / ${label}`;
+      const chapter = success(
+        await advance(runToolContract(getActTool, { act: 'L. 2/2000', part: path })),
+      );
+      expect(chapter).toMatchObject({ status: 'ready', part: { label, path, text_markdown } });
     }
   });
 

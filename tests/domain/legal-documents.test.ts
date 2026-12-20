@@ -54,6 +54,113 @@ const xml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0
 </akomaNtoso>`;
 
 describe('Akoma Ntoso', () => {
+  it('names placeholder chapters once and resolves both generations of nested paths', () => {
+    const { tree } = parseAkn(
+      xml
+        .replace(
+          '<chapter><num>Capo I</num>',
+          `
+      <chapter eId="a"><num>-</num><heading>Le norme</heading></chapter>
+      <chapter eId="b"><num> - </num><heading>Le <i>norme</i></heading>
+      <chapter eId="c"><num>-</num>`,
+        )
+        .replace('</title>', '</chapter></title>'),
+    );
+    const [first, second] = outlineLegalText(tree)[1]?.children ?? [];
+    expect(first?.path).toBe('Titolo I / Le norme [a]');
+    expect(second).toMatchObject({
+      path: 'Titolo I / Le norme [b]',
+      heading: 'Le norme',
+      label: 'Le norme',
+      children: [{ label: 'c', path: 'Titolo I / Le norme [b] / c' }],
+    });
+    const chapter = selectPart(tree, 'Titolo I / - [b]');
+    expect(chapter).toMatchObject({ path: second?.path });
+    if (!('node' in chapter)) throw new Error('Missing chapter');
+    expect(selectPart(tree, chapter.path)).toEqual(chapter);
+    expect(renderLegalText(chapter.node).split('\n')[0]).toBe('Le *norme*');
+    const path = 'Titolo I / Le norme [b] / c / Art. 1';
+    for (const selector of [path, 'Titolo I / - [b] / - / Art. 1']) {
+      expect(selectPart(tree, selector)).toMatchObject({ path, node: { id: 'art_1' } });
+    }
+  });
+
+  it.each(['Articolo unico.', 'ARTICOLO UNICO', 'Art. unico', 'Art. unico.'])(
+    'matches the standalone label %s as 1 without rewriting paths or changing code scope',
+    (label) => {
+      const { tree } = parseAkn(xml.replace('Art. 1', label).replace('Art. 1', 'Codice-art. 1'));
+      const path = `Titolo I / Capo I / ${label}`;
+      expect(selectPart(tree, 'art. 1')).toMatchObject({ path });
+      expect(selectPart(tree, path, { annex: 1 })).toMatchObject({ path });
+      expect(selectPart(tree, 'art. 1', { annex: 1 })).toMatchObject({
+        node: { id: 'art_1_annex' },
+      });
+      expect(selectProvision(tree, { article: '1' })).toMatchObject({ node: { label } });
+      expect(selectProvision(tree, { article: '2' })).toEqual({ status: 'article_absent' });
+    },
+  );
+
+  it.each(['Articolo unico della legge', 'Art. unico-bis', 'Articolo unico..', 'Art unico', ''])(
+    'does not infer article 1 from %s or an ID alone',
+    (label) => {
+      const { tree } = parseAkn(xml.replace('Art. 1', label).replace('Art. 1', 'Art. 3'));
+      expect(selectPart(tree, 'art. 1')).toEqual({ candidate_paths: [] });
+      expect(selectProvision(tree, { article: '1' })).toEqual({ status: 'article_absent' });
+    },
+  );
+
+  it('keeps grouped AKN attachment positions strict when repeated labels differ by n.', () => {
+    const grouped = xml.replace(
+      /<attachments>.*<\/attachments>/,
+      `<attachments>
+      <attachment><doc name="Allegato n. 1 Codice-art. 1"><p>Uno.</p></doc></attachment>
+      <attachment><doc name="Allegato n. 1 Codice-art. 2"><p>Due.</p></doc></attachment>
+      </attachments>`,
+    );
+    const address = { article: '2', annex: 1 };
+    expect(selectProvision(parseAkn(grouped).tree, address).status).toBe('found');
+    const shifted = grouped.replace('<attachments>', '<attachments><attachment name="Indice"/>');
+    const repeated = grouped.replace(
+      '</attachments>',
+      '<attachment name="Allegato 1"/></attachments>',
+    );
+    expect(selectProvision(parseAkn(shifted).tree, address).status).toBe('article_absent');
+    expect(selectProvision(parseAkn(repeated).tree, address).status).toBe('article_absent');
+    const dotted = grouped.replaceAll('Allegato n. 1 Codice', 'Allegato n. 1.2');
+    expect(printedAnnexNumber(parseAkn(dotted).tree)).toBeUndefined();
+  });
+
+  it.each(['Allegato n. 1', 'ALLEGATO N1', 'Allegato n.1', 'Allegato n 1.'])(
+    'reads %s once as a printed Arabic attachment heading in HTML and AKN',
+    (label) => {
+      const detail = parseArticleHtml(
+        `<span class="attachment-just-text">${label}<br>Art. 2<br>Corpo</span>`,
+      );
+      const { tree } = parseAkn(xml.replace('<document>', `<num>${label}</num><document>`));
+      expect(printedAnnexNumber(tree)).toBe(1);
+      expect(selectProvision(tree, { article: '1', annex: 1 }).status).toBe('found');
+      expect(printedAnnexNumber(detail)).toBe(1);
+      expect(renderLegalText(detail)).toBe(`${label}\n\nArt. 2\n\nCorpo`);
+      expect(
+        selectProvision(detail, { article: '2', annex: 2 }, { articleResponse: true }).status,
+      ).toBe('found');
+    },
+  );
+
+  it('keeps real hyphens, non-chapter dashes and the printed article separate from body references', () => {
+    const { tree } = parseAkn(xml.replace('Titolo I', '-').replace('Capo I', 'Capo I-bis'));
+    expect(selectPart(tree, '- / Capo I-bis')).toMatchObject({ node: { label: 'Capo I-bis' } });
+    const detail = parseArticleHtml(
+      '<h2 class="article-num-akn">Art. 1</h2><p>Articolo unico.</p>',
+    );
+    expect(selectProvision(detail, { article: '1' })).toMatchObject({ node: { label: 'Art. 1' } });
+    expect(renderLegalText(detail)).toBe('Art. 1\n\nArticolo unico.');
+    for (const line of ['Allegato n. 1.2', 'Allegato n. 1 citato', 'Testo<br>Allegato n. 1']) {
+      const attachment = parseArticleHtml(`<span class="attachment-just-text">${line}</span>`);
+      expect(printedAnnexNumber(attachment)).toBeUndefined();
+    }
+  });
+
   it('separates work identity, expression date, and ordered source-linked events', () => {
     const document = parseAkn(xml);
     expect(document.identity).toEqual({

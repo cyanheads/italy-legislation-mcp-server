@@ -7,7 +7,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { type DefaultTreeAdapterTypes, parseFragment } from 'parse5';
 import { LEGAL_SUFFIX_ORDINAL } from './contracts.js';
 import { markupElement, markupText } from './legal-markup.js';
-import { type LegalNode, legalLabel } from './legal-text.js';
+import { type LegalNode, legalLabel, printedAnnexPattern } from './legal-text.js';
 
 type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
 type Element = DefaultTreeAdapterTypes.Element;
@@ -530,8 +530,13 @@ export function parseArticleHtml(html: string): LegalNode {
         const firstLine = parts.find((part) => typeof part !== 'string' || part.trim());
         const firstText = typeof firstLine === 'string' ? firstLine.trim() : undefined;
         if (!attachmentLabel && firstText) attachmentLabel = firstText;
-        const label = firstText ? /^allegato\s+\d+\.?$/i.exec(firstText)?.[0] : undefined;
-        if (label) tree.children.push({ kind: 'annex', label, labelInText: true, children: parts });
+        if (firstText && printedAnnexPattern.exec(firstText)?.[0] === firstText)
+          tree.children.push({
+            kind: 'annex',
+            label: firstText,
+            labelInText: true,
+            children: parts,
+          });
         else tree.children.push(...parts);
         hasArticle ||= parts.some((part) => typeof part !== 'string' && part.kind === 'article');
         continue;

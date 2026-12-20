@@ -37,6 +37,8 @@ export interface LegalNode {
   kind: LegalKind;
   label: string;
   labelInText?: true;
+  /** The chapter number was a lone dash in AKN. Older outlines used it as the path segment. */
+  placeholder?: true;
 }
 
 interface Outline {
@@ -84,7 +86,10 @@ const partSuffixPattern = new RegExp(
 );
 const articleSelectorPattern = /^art \d+(?:\/\d+|[.-][^\s/[\]]*)?$/;
 const allegatoPrefixPattern = /^allegato \S+$/;
-const printedAnnexPattern = /^allegato\s+(\d+)(?:\.|\s|$)/i;
+const soleArticle = /^(?:articolo|art\.)\s+unico\.?$/i;
+
+/** AKN may append a title. HTML requires the match to span the whole first line. */
+export const printedAnnexPattern = /^allegato\s+(?:n\.?\s*)?(\d+)\.?(?=\s|$)/i;
 
 /**
  * Split a per-article attachment label (such as `CODICE CIVILE-art. 1102` or
@@ -137,6 +142,7 @@ export function legalLabel(kind: 'article' | 'comma' | 'letter', text: string): 
       ?.toLowerCase()
       .replace(/\s*-\s*|\s+/g, '-');
   }
+  if (soleArticle.test(trimmed)) return '1';
   const match = articleLabel.exec(trimmed);
   const digits = match?.[1];
   if (!digits) return undefined;
@@ -191,7 +197,9 @@ export function renderLegalText(node: LegalNode): string {
   const text = node.children
     .map((child) => (typeof child === 'string' ? child : `\n\n${renderLegalText(child)}\n\n`))
     .join('');
-  const title = node.labelInText ? undefined : node.label;
+  let title = node.labelInText ? undefined : node.label;
+  // The outline can use a source ID for navigation, but it isn't part of the printed text.
+  if (node.placeholder) title = node.heading ? undefined : '-';
   const opening = [title, node.headingMarkdown ?? node.heading].filter(Boolean).join(' ');
   const separator = node.kind === 'comma' || node.kind === 'letter' ? ' ' : '\n\n';
   return cleanText([opening, text.trim()].filter(Boolean).join(separator));
@@ -205,12 +213,12 @@ function descendants(node: LegalNode, kind: LegalKind): LegalNode[] {
   });
 }
 
-function parts(node: LegalNode, parent = ''): Part[] {
+function parts(node: LegalNode, parent = '', legacy = false): Part[] {
   const scopes = node.children
     .filter((child): child is LegalNode => typeof child !== 'string')
     .filter((child) => child.kind !== 'comma' && child.kind !== 'letter')
     .map((child) => {
-      const label = child.label || child.id || child.kind;
+      const label = legacy && child.placeholder ? '-' : child.label || child.id || child.kind;
       return { child, label, key: normalizePart(label) };
     });
   const seen = new Set<string>();
@@ -219,7 +227,7 @@ function parts(node: LegalNode, parent = ''): Part[] {
   return scopes.map(({ child, label, key }, index) => {
     const segment = repeated.has(key) ? `${label} [${child.id ?? index + 1}]` : label;
     const path = parent ? `${parent} / ${segment}` : segment;
-    return { node: child, path, children: parts(child, path) };
+    return { node: child, path, children: parts(child, path, legacy) };
   });
 }
 
@@ -288,7 +296,9 @@ function partArticles(entry: Part): Part[] {
   });
 }
 
-function wholeArticleKey(normalized: string): string | undefined {
+function wholeArticleKey(text: string): string | undefined {
+  if (soleArticle.test(text.trim())) return articleMatchKey('1');
+  const normalized = normalizePart(text);
   if (!articleSelectorPattern.test(normalized)) return undefined;
   const parsed = legalLabel('article', normalized);
   if (!parsed || `art ${parsed}` !== normalized) return undefined;
@@ -303,9 +313,8 @@ function matchesArticleText(
   target: string,
   selectorKey: string | undefined,
 ): boolean {
-  const normalized = normalizePart(text);
-  if (selectorKey !== undefined) return wholeArticleKey(normalized) === selectorKey;
-  return normalized === target;
+  if (selectorKey !== undefined) return wholeArticleKey(text) === selectorKey;
+  return normalizePart(text) === target;
 }
 
 /** Resolve an exact path, Italian display label, heading, or source ID. */
@@ -317,9 +326,15 @@ export function selectPart(
   const entries = flattenParts(parts(tree));
   const exact = entries.find((entry) => entry.path === selector);
   if (exact) return { node: exact.node, path: exact.path };
+  // Recompute sibling disambiguators as well as ancestors for paths copied from older outlines.
+  if (entries.some(({ node }) => node.placeholder)) {
+    const previous = flattenParts(parts(tree, '', true)).find((entry) => entry.path === selector);
+    const current = previous && entries.find((entry) => entry.node === previous.node);
+    if (current) return { node: current.node, path: current.path };
+  }
   const target = normalizePart(selector);
   const isArticle = articleSelectorPattern.test(target);
-  const selectorKey = isArticle ? wholeArticleKey(target) : undefined;
+  const selectorKey = isArticle ? wholeArticleKey(selector) : undefined;
   const annex = options?.annex;
   if (annex !== undefined && isArticle) {
     const annexNode = descendants(tree, 'annex')[annex - 1];
